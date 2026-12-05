@@ -42,8 +42,12 @@ jobs:
       - name: Test (pytest)
         run: pytest
 
-      - name: Run offline workflow example
-        run: python examples/durable_workflow.py
+      - name: Exercise offline workflows and evaluation
+        run: |
+          python examples/durable_workflow.py
+          python examples/async_evaluation.py
+          aetheragents workflow --workflow-file examples/workflow_cli.py --dry-run
+          aetheragents workflow "Plan a release" --workflow-file examples/workflow_cli.py --json
 
   package:
     name: Build and smoke-test the core wheel

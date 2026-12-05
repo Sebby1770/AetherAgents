@@ -15,6 +15,9 @@ Usage::
 
 from __future__ import annotations
 
+import math
+import threading
+
 from .llm.base import Usage
 
 # Model-name prefix -> (input $/MTok, output $/MTok). Longest prefix wins.
@@ -38,20 +41,37 @@ _COSTS: dict[str, tuple[float, float]] = {
 
 # Provider prefixes commonly prepended by gateways (Bedrock, OpenRouter, ...).
 _STRIP_PREFIXES = ("anthropic.", "anthropic/", "openai/", "bedrock/", "litellm:")
+_COST_LOCK = threading.Lock()
 
 
 def register_model_cost(
     model_prefix: str, input_per_mtok: float, output_per_mtok: float
 ) -> None:
-    """Add or override the price for any model name starting with ``model_prefix``."""
-    _COSTS[model_prefix.lower()] = (input_per_mtok, output_per_mtok)
+    """Register finite, nonnegative USD prices per million tokens.
+
+    Provider prefixes are normalized in the same way as cost lookups. Existing
+    completion snapshots retain the prices captured when those calls finished.
+    """
+    if not isinstance(model_prefix, str) or not model_prefix.strip():
+        raise ValueError("model_prefix must be a nonempty string")
+    prefix = _normalise(model_prefix)
+    if not prefix:
+        raise ValueError("model_prefix must include a model name")
+    for name, value in (("input_per_mtok", input_per_mtok), ("output_per_mtok", output_per_mtok)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be finite and >= 0")
+    with _COST_LOCK:
+        _COSTS[prefix] = (float(input_per_mtok), float(output_per_mtok))
 
 
 def _normalise(model: str) -> str:
     name = model.lower().strip()
-    for prefix in _STRIP_PREFIXES:
-        if name.startswith(prefix):
-            name = name[len(prefix) :]
+    # Gateways may combine prefixes in either order (litellm:openai/model).
+    while True:
+        prefix = next((p for p in _STRIP_PREFIXES if name.startswith(p)), None)
+        if prefix is None:
+            break
+        name = name[len(prefix) :]
     return name
 
 
@@ -64,12 +84,13 @@ def estimate_cost(model: str | None, usage: Usage) -> float | None:
     if not model:
         return None
     name = _normalise(model)
-    match = max(
-        (prefix for prefix in _COSTS if name.startswith(prefix)),
-        key=len,
-        default=None,
-    )
-    if match is None:
-        return None
-    input_rate, output_rate = _COSTS[match]
+    with _COST_LOCK:
+        match = max(
+            (prefix for prefix in _COSTS if name.startswith(prefix)),
+            key=len,
+            default=None,
+        )
+        if match is None:
+            return None
+        input_rate, output_rate = _COSTS[match]
     return (usage.prompt_tokens * input_rate + usage.completion_tokens * output_rate) / 1_000_000

@@ -13,14 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import aclosing, asynccontextmanager
 from html import escape
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..llm.base import LLMProvider, LLMResponse, Usage
 from ..telemetry import span
@@ -63,6 +66,20 @@ class Step(BaseModel):
     ok: bool = True
 
 
+class CompletionUsage(BaseModel):
+    """Usage and price captured for one completed provider response.
+
+    Failed provider attempts that return no usage cannot be accounted for here.
+    ``cost_usd=None`` means no price estimate was available for this completion.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    model: str | None = None
+    usage: Usage = Field(default_factory=Usage)
+    cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
 class AgentResult(BaseModel):
     """The result of :meth:`Agent.arun`."""
 
@@ -75,6 +92,12 @@ class AgentResult(BaseModel):
     model: str | None = None
     #: The validated ``response_model`` instance when structured output was requested.
     parsed: Any = None
+    #: Captured usage and estimated cost for every successful provider response.
+    completions: list[CompletionUsage] = Field(default_factory=list)
+    #: Unique identifier for this invocation, retained in exported traces.
+    run_id: str = Field(default_factory=lambda: uuid4().hex)
+    #: Elapsed wall time, or None for results built outside the agent runtime.
+    duration_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     @property
     def tool_calls(self) -> list[Step]:
@@ -82,7 +105,15 @@ class AgentResult(BaseModel):
 
     @property
     def cost_usd(self) -> float | None:
-        """Estimated USD cost of this run, or ``None`` for unknown models."""
+        """Sum captured completion costs, or None if any estimate is unknown.
+
+        Legacy/manual results without completion records use ``model`` and
+        aggregate usage to retain compatibility with existing saved traces.
+        """
+        if self.completions:
+            if any(completion.cost_usd is None for completion in self.completions):
+                return None
+            return math.fsum(completion.cost_usd for completion in self.completions if completion.cost_usd is not None)
         from ..costs import estimate_cost
 
         return estimate_cost(self.model, self.usage)
@@ -96,10 +127,13 @@ class AgentResult(BaseModel):
         cost = self.cost_usd
         return {
             "agent": self.agent,
+            "run_id": self.run_id,
+            "duration_s": self.duration_s,
             "output": self.output,
             "model": self.model,
             "cost_usd": cost,
             "usage": self.usage.model_dump(),
+            "completions": [completion.model_dump(mode="json") for completion in self.completions],
             "steps": [s.model_dump(mode="json") for s in self.steps],
             "messages": [
                 m.model_dump(mode="json", exclude_none=True) for m in self.messages
@@ -266,12 +300,14 @@ def _timeout_tool_result(name: str, timeout: float) -> ToolResult:
     )
 
 
-def _estimate_spent(model: str | None, usage: Usage) -> float:
-    """Return estimated spend, treating unknown/None cost as 0.0 for budgets."""
-    from ..costs import estimate_cost
-
-    cost = estimate_cost(model, usage)
-    return 0.0 if cost is None else cost
+def _validate_budget(budget: float | None) -> None:
+    if budget is not None and (
+        isinstance(budget, bool)
+        or not isinstance(budget, (int, float))
+        or not math.isfinite(budget)
+        or budget < 0
+    ):
+        raise ValueError("max_cost_usd must be finite and >= 0")
 
 
 class Agent:
@@ -298,6 +334,7 @@ class Agent:
         parallel_tools: bool = False,
         tool_timeout_s: float | None = None,
     ) -> None:
+        _validate_budget(max_cost_usd)
         self.name = name
         self.provider = provider
         self.instructions = instructions
@@ -335,12 +372,20 @@ class Agent:
         those retries) counts against ``max_steps``.
 
         ``max_cost_usd`` overrides the agent-level budget for this run only.
+        Budgets sum known completion prices, checked after each response;
+        unknown model costs contribute zero to the budget but leave the final
+        result's total cost unknown. Failed attempts without usage are excluded.
         When output guardrails or structured output are configured, text is
         buffered until it passes validation, then emitted as a single delta.
         Model/validation failures and abandoned streams do not add turns to
         memory or the session. External memory stores manage their own writes.
         """
+        from ..costs import estimate_cost
+
         budget = max_cost_usd if max_cost_usd is not None else self.max_cost_usd
+        _validate_budget(budget)
+        started = time.perf_counter()
+        run_id = uuid4().hex
         prompt = apply_guardrails(prompt, self.input_guardrails)
         messages = self._build_messages(prompt, extra_messages, session, response_model)
         session_start = len(messages) - 1  # the user prompt onwards is new history
@@ -349,6 +394,7 @@ class Agent:
         schemas = self.tools.get_schemas() or None
         steps: list[Step] = []
         usage = Usage()
+        completions: list[CompletionUsage] = []
         output: str | None = None
         model_used: str | None = None
         parsed: BaseModel | None = None
@@ -376,8 +422,14 @@ class Agent:
                     )
 
                 usage = usage + resp.usage
-                model_used = resp.model or model_used
-                self._check_budget(budget, model_used, usage)
+                model_used = resp.model or self.model
+                completions.append(CompletionUsage(
+                    model=model_used,
+                    usage=resp.usage.model_copy(deep=True),
+                    cost_usd=estimate_cost(model_used, resp.usage),
+                ))
+                spent = math.fsum(c.cost_usd for c in completions if c.cost_usd is not None)
+                self._check_budget(budget, spent)
                 final_text = resp.content
                 if final_text is not None and self.output_guardrails:
                     final_text = apply_guardrails(final_text, self.output_guardrails)
@@ -450,6 +502,9 @@ class Agent:
                 usage=usage,
                 model=model_used,
                 parsed=parsed,
+                completions=completions,
+                run_id=run_id,
+                duration_s=time.perf_counter() - started,
             ),
         )
 
@@ -636,11 +691,10 @@ class Agent:
 
     # -- budget -----------------------------------------------------------------
     def _check_budget(
-        self, budget: float | None, model: str | None, usage: Usage
+        self, budget: float | None, spent: float
     ) -> None:
         if budget is None:
             return
-        spent = _estimate_spent(model, usage)
         if spent > budget:
             raise BudgetExceeded(
                 f"Agent '{self.name}' exceeded budget "

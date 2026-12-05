@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from ..core.messages import Message, ToolCall
 
@@ -20,9 +20,16 @@ from ..core.messages import Message, ToolCall
 class Usage(BaseModel):
     """Token accounting for a single completion."""
 
-    prompt_tokens: int = 0
-    completion_tokens: int = 0
-    total_tokens: int = 0
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    total_tokens: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _normalise_total(self) -> Usage:
+        # Several SDKs omit total_tokens or supply zero while reporting both
+        # components. Preserve a larger reported total (e.g. extra token types).
+        self.total_tokens = max(self.total_tokens, self.prompt_tokens + self.completion_tokens)
+        return self
 
     def __add__(self, other: Usage) -> Usage:
         return Usage(

@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Workflow event streams**: `WorkflowGraph.astream` emits detached lifecycle
+  snapshots and saves checkpoints before terminal node events. Closing the stream
+  cancels and drains unfinished tasks; concurrent use of one graph is rejected.
+- **Operational CLI**: workflow run/resume/dry-run and NDJSON events; agent
+  session persistence, streaming, JSON output and trace files; isolated concurrent
+  eval cases, timeouts, stop-on-fail and machine-readable reports.
+- **Async evaluation**: `arun_cases` supports isolated factories, bounded
+  concurrency and per-case deadlines. New exact-output, successful-tool, token
+  and cost assertions complement latency, token and measured-cost summaries.
+- **Completion accounting**: captured per-response usage and costs, run IDs and
+  elapsed time. Mixed-model runs and budgets sum the correct model prices;
+  missing token totals are normalized and invalid budgets/rates rejected early.
+- **HTTP runtime controls**: optional Bearer authentication, discovery of tools
+  and limits, request timeouts, bounded admission and structured errors. Failed
+  streams terminate with an SSE error event instead of silently truncating.
 - **Dependency workflows**: `WorkflowGraph` and `WorkflowNode` run a validated
   directed acyclic graph with bounded concurrency, per-node timeouts, dependency
   output templates and actual dependency diagrams. Independent branches keep

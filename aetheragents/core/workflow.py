@@ -12,7 +12,9 @@ import json
 import os
 import re
 import tempfile
-from collections.abc import Mapping, Sequence
+import threading
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, Literal
 
@@ -113,6 +115,30 @@ class GraphResult(BaseModel):
             return None
         return sum(cost for cost in costs if cost is not None)
 
+    def to_dict(self) -> dict[str, Any]:
+        """Export results and computed summaries (not a resumable checkpoint)."""
+        return {
+            **self.model_dump(mode="json"),
+            "ok": self.ok,
+            "outputs": self.outputs,
+            "failures": self.failures,
+            "cost_usd": self.cost_usd,
+        }
+
+
+class GraphEvent(BaseModel):
+    """A live workflow lifecycle event with detached result snapshots.
+
+    ``started`` carries the initial snapshot (including reused checkpoint
+    nodes); ``node_started`` identifies scheduled work; terminal node events
+    carry a ``node`` snapshot. A fully consumed stream ends with ``result``.
+    """
+
+    type: Literal["started", "node_started", "node_completed", "node_failed", "node_blocked", "result"]
+    node_id: str | None = None
+    node: NodeResult | None = None
+    result: GraphResult | None = None
+
 
 class WorkflowGraph:
     """Run a validated directed acyclic graph of agent tasks.
@@ -144,6 +170,7 @@ class WorkflowGraph:
         except ValidationError as exc:
             raise OrchestrationError(f"Invalid workflow node: {exc}") from exc
         self.max_concurrency = max_concurrency
+        self._running = threading.Lock()
         self._validate_graph()
 
     def _validate_graph(self) -> None:
@@ -251,25 +278,30 @@ class WorkflowGraph:
         except Exception as exc:
             return NodeResult(agent=node.agent, status="failed", error=f"{type(exc).__name__}: {exc}")
 
-    async def arun(
+    async def astream(
         self,
         prompt: str,
         *,
         checkpoint: str | Path | None = None,
         resume: bool = False,
-    ) -> GraphResult:
-        """Execute ready nodes and atomically checkpoint after each completion.
+    ) -> AsyncGenerator[GraphEvent, None]:
+        """Execute the graph while yielding live lifecycle events.
 
-        Cancellation propagates after all in-flight node tasks are cancelled
-        and drained. Already completed results are saved before returning
-        control. Checkpoint I/O errors propagate rather than hiding data loss.
+        Checkpoints are written before terminal node events are published.
+        Closing/cancelling the stream cancels and drains unfinished nodes and
+        preserves completed results. Consumers stopping early should use
+        ``contextlib.aclosing``. A graph instance runs one workflow at a time.
         """
         target = Path(checkpoint) if checkpoint is not None else None
-        state = self._initial_state(prompt, target, resume)
-        self._save(state, target)
+        if not self._running.acquire(blocking=False):
+            raise OrchestrationError("This workflow graph is already running")
+        state: GraphResult | None = None
         active: dict[asyncio.Task[NodeResult], WorkflowNode] = {}
-        pending = {key for key, value in state.nodes.items() if value.status != "completed"}
         try:
+            state = self._initial_state(prompt, target, resume)
+            self._save(state, target)
+            pending = {key for key, value in state.nodes.items() if value.status != "completed"}
+            yield GraphEvent(type="started", result=state.model_copy(deep=True))
             while pending or active:
                 busy_agents = {node.agent for node in active.values()}
                 for node in self.nodes:
@@ -281,6 +313,11 @@ class WorkflowGraph:
                             agent=node.agent, status="blocked", error="A dependency did not complete",
                         )
                         pending.remove(node.id)
+                        self._save(state, target)
+                        yield GraphEvent(
+                            type="node_blocked", node_id=node.id,
+                            node=state.nodes[node.id].model_copy(deep=True),
+                        )
                         continue
                     if len(active) >= self.max_concurrency or node.agent in busy_agents:
                         continue
@@ -290,27 +327,54 @@ class WorkflowGraph:
                     active[task] = node
                     pending.remove(node.id)
                     busy_agents.add(node.agent)
+                    yield GraphEvent(type="node_started", node_id=node.id)
                 if not active:
                     # A reverse-declared chain of blocked nodes may need another pass.
                     if pending:
                         continue
                     break
                 done, _ = await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
-                for task in done:
+                # Keep a deterministic order when a batch completes together.
+                finished = []
+                for task in list(active):
+                    if task not in done:
+                        continue
                     node = active.pop(task)
                     state.nodes[node.id] = task.result()
+                    finished.append(node.id)
                 self._save(state, target)
+                for node_id in finished:
+                    node_result = state.nodes[node_id]
+                    yield GraphEvent(
+                        type="node_completed" if node_result.status == "completed" else "node_failed",
+                        node_id=node_id, node=node_result.model_copy(deep=True),
+                    )
         finally:
-            for task in active:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*active, return_exceptions=True)
-            # Capture nodes that finished just before cancellation was delivered.
-            for task, node in active.items():
-                if not task.cancelled() and task.exception() is None:
-                    state.nodes[node.id] = task.result()
-            self._save(state, target)
-        return state
+            try:
+                for task in active:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*active, return_exceptions=True)
+                if state is not None:
+                    # Capture nodes that finished just before cancellation.
+                    for task, node in active.items():
+                        if not task.cancelled() and task.exception() is None:
+                            state.nodes[node.id] = task.result()
+                    self._save(state, target)
+            finally:
+                self._running.release()
+        yield GraphEvent(type="result", result=state)
+
+    async def arun(
+        self, prompt: str, *, checkpoint: str | Path | None = None, resume: bool = False,
+    ) -> GraphResult:
+        """Consume the live workflow and return its final result."""
+        async with aclosing(self.astream(prompt, checkpoint=checkpoint, resume=resume)) as events:
+            async for event in events:
+                if event.type == "result":
+                    assert event.result is not None
+                    return event.result
+        raise OrchestrationError("Workflow stream ended without a result")
 
     def run(
         self, prompt: str, *, checkpoint: str | Path | None = None, resume: bool = False,

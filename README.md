@@ -36,6 +36,7 @@ print(agent.run("What is 2 + 2?").output)   # -> It's 4.
 | 🛠️ **Real tool schemas** | The `@tool` decorator generates JSON-Schema from your function signature and type hints — no hand-written specs. Built-in calculator / clock / HTTP tools included. |
 | 🤝 **Multi-agent** | Sequential, parallel, route, **debate**, **map-reduce**, **handoff**, **supervise**, **consensus**, **workflow**, and agent-as-tool delegation. |
 | 🔗 **Resumable graphs** | Dependency-based workflows, bounded concurrency, per-task timeouts, atomic checkpoints, and recovery that reuses completed tasks. |
+| 📊 **Operational tooling** | Live workflow events, session/workflow CLI commands, isolated concurrent evaluations, per-completion costs, and optional HTTP authentication and execution limits. |
 | 🧠 **Memory & sessions** | Bounded rolling window + long-term vector recall, atomically saved `Session`s, **session forks**, and **compact** to drop old turns. |
 | 🛡️ **Guardrails & budgets** | Input/output hooks, **cost budgets** checked after completions (`max_cost_usd`), and human **tool approval**. |
 | 💰 **Cost tracking** | `result.cost_usd` estimates spend per run; export full traces as JSON or **self-contained HTML**. |
@@ -492,6 +493,16 @@ vote = await orch.consensus("Choose an approach", max_concurrency=3)
 
 ## Development
 
+The [operations guide](docs/operations.md) covers CLI session resume, workflow
+progress streams, concurrent evaluations, captured costs, and HTTP service limits.
+
+```bash
+aetheragents workflow --workflow-file examples/workflow_cli.py --dry-run
+aetheragents workflow "Plan a release" --workflow-file examples/workflow_cli.py --events
+aetheragents run "hello" --session runs/chat.json --json
+aetheragents eval examples/eval_cases.jsonl --concurrency 4 --json runs/eval.json
+```
+
 ```bash
 pip install -e '.[dev,server]'
 pytest          # fully offline
@@ -506,6 +517,7 @@ python examples/quickstart.py
 python examples/research_team.py
 python examples/streaming_and_structured.py
 python examples/durable_workflow.py
+python examples/async_evaluation.py
 ```
 
 ## Roadmap

@@ -28,8 +28,10 @@ from .core import (
     BlackboardError,
     BudgetExceeded,
     CircuitOpenError,
+    CompletionUsage,
     ConfigError,
     ConsensusResult,
+    GraphEvent,
     GraphResult,
     Guardrail,
     GuardrailError,
@@ -68,7 +70,7 @@ from .core import (
     tool,
 )
 from .costs import estimate_cost, register_model_cost
-from .eval import CaseResult, EvalCase, EvalReport, load_cases, run_cases
+from .eval import CaseResult, EvalCase, EvalReport, arun_cases, load_cases, run_cases
 from .llm import (
     AnthropicProvider,
     CircuitBreakerProvider,
@@ -96,6 +98,7 @@ __all__ = [
     "Agent",
     "AgentEvent",
     "AgentResult",
+    "CompletionUsage",
     "Step",
     "Orchestrator",
     "HandoffResult",
@@ -106,6 +109,7 @@ __all__ = [
     "WorkflowGraph",
     "WorkflowNode",
     "GraphResult",
+    "GraphEvent",
     "NodeResult",
     "keyword_router",
     "Blackboard",
@@ -131,6 +135,7 @@ __all__ = [
     "register_model_cost",
     # eval
     "run_cases",
+    "arun_cases",
     "load_cases",
     "EvalCase",
     "EvalReport",
