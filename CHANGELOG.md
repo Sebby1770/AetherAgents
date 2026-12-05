@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Dependency workflows**: `WorkflowGraph` and `WorkflowNode` run a validated
+  directed acyclic graph with bounded concurrency, per-node timeouts, dependency
+  output templates and actual dependency diagrams. Independent branches keep
+  running after a failure; descendants of failed nodes are marked blocked.
+- **Checkpoint recovery**: atomic JSON checkpoints retain completed node results.
+  Resume validates the graph definition and input, reuses successful nodes, and
+  reruns unfinished work. Cancellation drains active tasks before returning.
+- **Bounded teams**: `parallel`, `map_reduce`, and `consensus` accept
+  `max_concurrency`, preserve result order, and cancel and drain peers on failure.
+- Offline workflow recovery example and a guide covering checkpoint boundaries,
+  failure states, side-effect idempotency and recovery limitations.
+
+### Fixed
+- Tool schemas now derive from Pydantic argument models, preserving nested types,
+  nullable required parameters, enums and constraints. Execution validates
+  arguments before invoking user code, including cached and timed tool paths.
+- Synchronous tools run outside the event loop. Parallel async tools are cancelled
+  and drained when a sibling fails or the parent run is cancelled.
+- Output guardrails run before text reaches streaming consumers. Guarded text is
+  also used in result and session history. Structured-output retries no longer
+  stream invalid candidate answers.
+- Model/validation failures and abandoned runs no longer append turns to memory.
+  Session writes are atomic; an autosave failure rolls back the newly appended
+  session history. Session/result messages no longer share mutable instances.
+- Memory windows are enforced, zero-result recall returns no entries, and copied
+  metadata prevents callers from mutating stored memory.
+- Ordered workflows validate their entire plan before model calls; blackboard
+  substitution no longer recursively interprets generated text as a template.
+- Retry and fallback wrappers preserve native streaming and only retry before
+  the first event. Malformed LiteLLM tool arguments raise a provider error instead
+  of silently substituting empty arguments and executing function defaults.
+- CI installs HTTP test dependencies so server tests run, and builds and smoke-tests
+  the core wheel outside the source checkout. Source distributions include guides
+  and runnable examples; package license metadata uses SPDX.
+
+### Compatibility
+- Package version prepared as **0.10.0**; the core still depends only on Pydantic.
+- Incorrect tool argument types that previously reached user functions now return
+  validation errors. Guarded and structured text is buffered until validation.
+- Checkpoints recover at node boundaries, not individual tool transactions. An
+  interrupted node may repeat side effects when resumed.
+
 ## [0.9.0] - 2026-09-28
 
 Conditional workflows, a team cost cap, consensus quorum, and result diffs.

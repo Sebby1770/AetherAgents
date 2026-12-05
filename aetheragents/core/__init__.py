@@ -34,6 +34,7 @@ from .session import Session
 from .structured import extract_json, parse_structured, schema_instruction
 from .tool_cache import ToolCache
 from .tools import Tool, ToolRegistry, ToolResult, make_tool, tool
+from .workflow import GraphResult, NodeResult, WorkflowGraph, WorkflowNode
 
 __all__ = [
     "Agent",
@@ -46,6 +47,10 @@ __all__ = [
     "ConsensusResult",
     "WorkflowResult",
     "WorkflowStep",
+    "WorkflowGraph",
+    "WorkflowNode",
+    "GraphResult",
+    "NodeResult",
     "keyword_router",
     "Blackboard",
     "BlackboardError",

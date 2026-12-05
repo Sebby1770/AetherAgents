@@ -15,6 +15,7 @@ import asyncio
 import json
 import threading
 from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing, asynccontextmanager
 from html import escape
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,17 @@ from .tools import Tool, ToolRegistry, ToolResult, make_tool
 
 StepCallback = Callable[["Step"], None]
 ToolApproval = Callable[[str, dict[str, Any]], bool]
+
+
+@asynccontextmanager
+async def _managed_stream(stream: AsyncIterator[Any]) -> AsyncIterator[AsyncIterator[Any]]:
+    """Close provider streams promptly when a consumer cancels or closes a run."""
+    try:
+        yield stream
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            await close()
 
 
 class Step(BaseModel):
@@ -323,13 +335,16 @@ class Agent:
         those retries) counts against ``max_steps``.
 
         ``max_cost_usd`` overrides the agent-level budget for this run only.
+        When output guardrails or structured output are configured, text is
+        buffered until it passes validation, then emitted as a single delta.
+        Model/validation failures and abandoned streams do not add turns to
+        memory or the session. External memory stores manage their own writes.
         """
         budget = max_cost_usd if max_cost_usd is not None else self.max_cost_usd
         prompt = apply_guardrails(prompt, self.input_guardrails)
         messages = self._build_messages(prompt, extra_messages, session, response_model)
         session_start = len(messages) - 1  # the user prompt onwards is new history
-        if self.memory is not None:
-            self.memory.add_message("user", prompt)
+        buffer_output = bool(self.output_guardrails) or response_model is not None
 
         schemas = self.tools.get_schemas() or None
         steps: list[Step] = []
@@ -343,16 +358,18 @@ class Agent:
         with span("agent.run", agent=self.name):
             for _ in range(self.max_steps):
                 resp: LLMResponse | None = None
-                async for event in self.provider.stream(
+                stream = self.provider.stream(
                     messages,
                     tools=schemas,
                     model=self.model,
                     temperature=self.temperature,
-                ):
-                    if event.type == "delta" and event.delta:
-                        yield AgentEvent(type="delta", delta=event.delta)
-                    elif event.type == "done":
-                        resp = event.response
+                )
+                async with _managed_stream(stream):
+                    async for event in stream:
+                        if event.type == "delta" and event.delta and not buffer_output:
+                            yield AgentEvent(type="delta", delta=event.delta)
+                        elif event.type == "done":
+                            resp = event.response
                 if resp is None:
                     raise ProviderError(
                         f"Provider '{self.provider.name}' stream ended without a 'done' event."
@@ -361,18 +378,23 @@ class Agent:
                 usage = usage + resp.usage
                 model_used = resp.model or model_used
                 self._check_budget(budget, model_used, usage)
-                messages.append(
-                    Message.assistant(content=resp.content, tool_calls=resp.tool_calls)
-                )
-
-                if resp.has_tool_calls:
-                    async for event in self._handle_tool_calls(resp.tool_calls, steps, messages):
-                        yield event
-                    continue
-
                 final_text = resp.content
                 if final_text is not None and self.output_guardrails:
                     final_text = apply_guardrails(final_text, self.output_guardrails)
+                messages.append(
+                    Message.assistant(content=final_text, tool_calls=resp.tool_calls)
+                )
+
+                if resp.has_tool_calls:
+                    # Intermediate narration is not a structured final answer.
+                    if buffer_output and response_model is None and final_text:
+                        yield AgentEvent(type="delta", delta=final_text)
+                    async with aclosing(
+                        self._handle_tool_calls(resp.tool_calls, steps, messages)
+                    ) as tool_events:
+                        async for event in tool_events:
+                            yield event
+                    continue
 
                 if response_model is not None:
                     try:
@@ -390,6 +412,8 @@ class Agent:
                         continue
 
                 output = final_text
+                if buffer_output and output:
+                    yield AgentEvent(type="delta", delta=output)
                 step = Step(type="final", content=output)
                 self._record(steps, step)
                 yield AgentEvent(type="step", step=step)
@@ -401,11 +425,20 @@ class Agent:
                     f"Agent '{self.name}' exceeded max_steps={self.max_steps}"
                 )
 
-        if self.memory is not None and output is not None:
-            self.memory.add_message("assistant", output)
         if session is not None:
+            previous_length = len(session.messages)
             session.extend(messages[session_start:])
-            session.maybe_autosave()
+            try:
+                session.maybe_autosave()
+            except Exception:
+                # A failed write must not leave an apparently committed turn
+                # in memory when the caller retries the run.
+                del session.messages[previous_length:]
+                raise
+        if self.memory is not None:
+            self.memory.add_message("user", prompt)
+            if output is not None:
+                self.memory.add_message("assistant", output)
 
         yield AgentEvent(
             type="result",
@@ -486,9 +519,19 @@ class Agent:
             yield AgentEvent(type="step", step=step)
 
         if self.parallel_tools and len(tool_calls) > 1:
-            results = await asyncio.gather(
-                *(self._execute_tool(call.name, call.arguments) for call in tool_calls)
-            )
+            tasks = [
+                asyncio.create_task(self._execute_tool(call.name, call.arguments))
+                for call in tool_calls
+            ]
+            try:
+                results = await asyncio.gather(*tasks)
+            finally:
+                # gather() alone propagates the first exception while leaving
+                # sibling tools running. Drain them before the run exits.
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         else:
             results = [
                 await self._execute_tool(call.name, call.arguments) for call in tool_calls
@@ -543,7 +586,7 @@ class Agent:
                 return await asyncio.wait_for(
                     self.tools.execute(name, args), timeout=timeout
                 )
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 return timed_out
 
         # Sync tools can block the loop; run them off-thread and time the wait.
@@ -574,7 +617,7 @@ class Agent:
         except ToolNotFoundError:
             raise
         try:
-            result = tool.func(**(args or {}))
+            result = tool.func(**tool.validate_arguments(args or {}))
         except ToolError as exc:
             return ToolResult(
                 content=f"Error: {exc}", summary="Tool error", ok=False, error=str(exc)
@@ -586,6 +629,8 @@ class Agent:
                 ok=False,
                 error=str(exc),
             )
+        if isinstance(result, ToolResult):
+            return result
         text = str(result)
         return ToolResult(content=text, summary=text[:300], ok=True)
 
@@ -644,13 +689,15 @@ class Agent:
         if session is not None:
             # The session owns the verbatim history; memory then only
             # contributes semantic recall (above), never duplicate turns.
-            messages.extend(m for m in session.messages if m.role is not Role.SYSTEM)
+            messages.extend(
+                m.model_copy(deep=True) for m in session.messages if m.role is not Role.SYSTEM
+            )
         elif self.memory is not None:
             for entry in self.memory.get_recent_context(self.history_k):
                 if entry.get("role") in ("user", "assistant") and entry.get("content"):
                     messages.append(Message(role=Role(entry["role"]), content=entry["content"]))
         if extra_messages:
-            messages.extend(extra_messages)
+            messages.extend(m.model_copy(deep=True) for m in extra_messages)
         messages.append(Message.user(prompt))
         return messages
 

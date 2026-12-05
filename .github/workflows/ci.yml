@@ -8,12 +8,16 @@ on:
 
 jobs:
   test:
-    name: test (py${{ matrix.python-version }})
+    name: test (py${{ matrix.python-version }}, pydantic ${{ matrix.pydantic-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
+        pydantic-version: ["latest"]
+        include:
+          - python-version: "3.10"
+            pydantic-version: "2.7.0"
     steps:
       - uses: actions/checkout@v4
 
@@ -26,10 +30,37 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e '.[dev]'
+          if [ "${{ matrix.pydantic-version }}" = "latest" ]; then
+            pip install -e '.[dev,server]'
+          else
+            pip install -e '.[dev,server]' 'pydantic==${{ matrix.pydantic-version }}'
+          fi
 
       - name: Lint (ruff)
         run: ruff check .
 
       - name: Test (pytest)
         run: pytest
+
+      - name: Run offline workflow example
+        run: python examples/durable_workflow.py
+
+  package:
+    name: Build and smoke-test the core wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Build distributions
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check dist/*
+      - name: Verify a core-only install outside the source tree
+        run: |
+          python -m venv /tmp/aether-core
+          /tmp/aether-core/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/aether-core/bin/python -c 'from aetheragents import Agent, MockProvider, WorkflowGraph; graph = WorkflowGraph([Agent("a", MockProvider(["ok"]))], [{"id": "a", "agent": "a"}]); assert graph.run("go").outputs == {"a": "ok"}'

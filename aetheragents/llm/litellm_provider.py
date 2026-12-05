@@ -17,6 +17,20 @@ from ..core.messages import Message, ToolCall
 from .base import LLMProvider, LLMResponse, StreamEvent, Usage
 
 
+def _tool_arguments(raw: Any, name: str) -> dict[str, Any]:
+    """Reject malformed arguments before an invalid call can reach a tool."""
+    def reject_constant(value: str) -> None:
+        raise ValueError(f"non-finite JSON value: {value}")
+
+    try:
+        arguments = json.loads(raw, parse_constant=reject_constant)
+    except (TypeError, ValueError) as exc:
+        raise ProviderError(f"Invalid JSON arguments for tool {name!r}: {exc}") from exc
+    if not isinstance(arguments, dict):
+        raise ProviderError(f"Arguments for tool {name!r} must be a JSON object")
+    return arguments
+
+
 class LiteLLMProvider(LLMProvider):
     def __init__(
         self,
@@ -147,10 +161,7 @@ class LiteLLMProvider(LLMProvider):
         tool_calls: list[ToolCall] = []
         for idx in sorted(tool_acc):
             acc = tool_acc[idx]
-            try:
-                args = json.loads(acc["arguments"] or "{}")
-            except json.JSONDecodeError:
-                args = {}
+            args = _tool_arguments(acc["arguments"], acc["name"])
             tool_calls.append(
                 ToolCall(id=acc["id"] or f"call_{idx}", name=acc["name"], arguments=args)
             )
@@ -171,10 +182,7 @@ class LiteLLMProvider(LLMProvider):
         message = choice.message
         tool_calls: list[ToolCall] = []
         for raw in getattr(message, "tool_calls", None) or []:
-            try:
-                args = json.loads(raw.function.arguments or "{}")
-            except (json.JSONDecodeError, TypeError):
-                args = {}
+            args = _tool_arguments(raw.function.arguments, raw.function.name)
             tool_calls.append(
                 ToolCall(id=raw.id, name=raw.function.name, arguments=args)
             )

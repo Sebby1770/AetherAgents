@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -57,6 +58,19 @@ class StreamEvent(BaseModel):
     type: str  # "delta" | "done"
     delta: str = ""
     response: LLMResponse | None = None
+
+
+@asynccontextmanager
+async def _managed_stream(
+    stream: AsyncIterator[Any],
+) -> AsyncIterator[AsyncIterator[Any]]:
+    """Close provider streams promptly on cancellation or early consumption."""
+    try:
+        yield stream
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            await close()
 
 
 class LLMProvider(ABC):

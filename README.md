@@ -35,8 +35,9 @@ print(agent.run("What is 2 + 2?").output)   # -> It's 4.
 | 📦 **Structured output** | `run(prompt, response_model=MyModel)` returns a validated Pydantic instance, with automatic schema-violation retries. |
 | 🛠️ **Real tool schemas** | The `@tool` decorator generates JSON-Schema from your function signature and type hints — no hand-written specs. Built-in calculator / clock / HTTP tools included. |
 | 🤝 **Multi-agent** | Sequential, parallel, route, **debate**, **map-reduce**, **handoff**, **supervise**, **consensus**, **workflow**, and agent-as-tool delegation. |
-| 🧠 **Memory & sessions** | Rolling window + long-term vector recall, JSON-persisted `Session`s, **session forks**, and **compact** to drop old turns. |
-| 🛡️ **Guardrails & budgets** | Input/output hooks plus hard **cost budgets** (`max_cost_usd`) and human **tool approval**. |
+| 🔗 **Resumable graphs** | Dependency-based workflows, bounded concurrency, per-task timeouts, atomic checkpoints, and recovery that reuses completed tasks. |
+| 🧠 **Memory & sessions** | Bounded rolling window + long-term vector recall, atomically saved `Session`s, **session forks**, and **compact** to drop old turns. |
+| 🛡️ **Guardrails & budgets** | Input/output hooks, **cost budgets** checked after completions (`max_cost_usd`), and human **tool approval**. |
 | 💰 **Cost tracking** | `result.cost_usd` estimates spend per run; export full traces as JSON or **self-contained HTML**. |
 | ✅ **Testable** | Deterministic mock provider, offline **eval harness**, and a full unit suite — no API keys. |
 | 🔭 **Observable & resilient** | Optional OpenTelemetry, step traces, `RetryingProvider`, `CircuitBreakerProvider`, `FallbackProvider`, `RateLimitedProvider`, Mermaid team diagrams. |
@@ -124,6 +125,10 @@ async for event in agent.astream("What's the weather in Melbourne?"):
         final = event.result                        # full AgentResult
 ```
 
+When output guardrails or a `response_model` are configured, text is buffered
+until it passes validation, then emitted as a complete delta. Without those
+checks, native text streaming remains incremental.
+
 ### Structured output
 
 Ask for a Pydantic model and get a validated instance back. Invalid answers are
@@ -144,7 +149,10 @@ result.parsed.country        # -> "Australia", guaranteed schema-valid
 ### Tools
 
 Decorate any function with `@tool()`. The argument schema is derived from the
-signature — required vs optional, and JSON types from your annotations.
+signature, including nested models, collections, enums, `Literal`, and Pydantic
+constraints. Arguments are validated before your function executes. Nullable
+parameters remain required unless the signature supplies a default; unexpected
+arguments and invalid types become tool errors the agent can correct.
 
 ```python
 @tool(description="Search the knowledge base.")
@@ -439,10 +447,53 @@ agent = Agent("scribe", provider, tools=cache.wrap_all([word_count]))
 `FallbackProvider` tries the next provider only after `ProviderError`.
 `ToolCache` returns the first result for identical tool arguments.
 
+### Dependency graphs and checkpoint recovery
+
+Run independent tasks concurrently, then feed their outputs to a dependent task:
+
+```python
+from aetheragents import Agent, MockProvider, WorkflowGraph
+
+graph = WorkflowGraph(
+    [
+        Agent("researcher", MockProvider(["Research findings"])),
+        Agent("reviewer", MockProvider(["Risks and constraints"])),
+        Agent("writer", MockProvider(["Final report"])),
+    ],
+    [
+        {"id": "research", "agent": "researcher"},
+        {"id": "risks", "agent": "reviewer"},
+        {"id": "report", "agent": "writer", "depends_on": ["research", "risks"],
+         "prompt": "{input}\nFindings: {research}\nRisks: {risks}", "timeout_s": 60},
+    ],
+    max_concurrency=2,
+)
+
+result = graph.run("Prepare a launch plan", checkpoint="runs/launch.json")
+print(result.outputs["report"])
+print(graph.to_mermaid())
+
+# After a failure or process restart, reuse completed nodes:
+result = graph.run("Prepare a launch plan", checkpoint="runs/launch.json", resume=True)
+```
+
+Use `await graph.arun(...)` inside an event loop. A failed task blocks its
+descendants while unrelated branches finish. Invalid graphs are rejected before
+any model calls. Checkpoints recover at task boundaries; interrupted tools may
+run again, so side effects should be idempotent. See the
+[workflow guide](docs/workflows.md) for recovery semantics and limitations.
+
+Existing parallel patterns also accept `max_concurrency`:
+
+```python
+results = await orch.parallel("Review this plan", max_concurrency=3)
+vote = await orch.consensus("Choose an approach", max_concurrency=3)
+```
+
 ## Development
 
 ```bash
-pip install -e '.[dev]'
+pip install -e '.[dev,server]'
 pytest          # fully offline
 ruff check .    # lint
 aetheragents doctor
@@ -454,6 +505,7 @@ Run the examples:
 python examples/quickstart.py
 python examples/research_team.py
 python examples/streaming_and_structured.py
+python examples/durable_workflow.py
 ```
 
 ## Roadmap

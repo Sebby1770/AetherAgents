@@ -30,6 +30,7 @@ from .core import (
     CircuitOpenError,
     ConfigError,
     ConsensusResult,
+    GraphResult,
     Guardrail,
     GuardrailError,
     HandoffResult,
@@ -37,6 +38,7 @@ from .core import (
     MaxStepsExceeded,
     MemoryManager,
     Message,
+    NodeResult,
     OrchestrationError,
     Orchestrator,
     ProviderError,
@@ -52,6 +54,8 @@ from .core import (
     ToolNotFoundError,
     ToolRegistry,
     ToolResult,
+    WorkflowGraph,
+    WorkflowNode,
     WorkflowResult,
     WorkflowStep,
     blocklist,
@@ -81,7 +85,7 @@ from .llm import (
 from .telemetry import configure_tracing, span
 from .tools import builtin_tools, file_tools
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 __all__ = [
     "__version__",
@@ -99,6 +103,10 @@ __all__ = [
     "ConsensusResult",
     "WorkflowResult",
     "WorkflowStep",
+    "WorkflowGraph",
+    "WorkflowNode",
+    "GraphResult",
+    "NodeResult",
     "keyword_router",
     "Blackboard",
     "BlackboardError",
