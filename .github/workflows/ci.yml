@@ -50,7 +50,7 @@ jobs:
           aetheragents workflow "Plan a release" --workflow-file examples/workflow_cli.py --json
 
   package:
-    name: Build and smoke-test the core wheel
+    name: Build wheel and test core and Studio
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,3 +68,18 @@ jobs:
           /tmp/aether-core/bin/pip install dist/*.whl
           cd /tmp
           /tmp/aether-core/bin/python -c 'from aetheragents import Agent, MockProvider, WorkflowGraph; graph = WorkflowGraph([Agent("a", MockProvider(["ok"]))], [{"id": "a", "agent": "a"}]); assert graph.run("go").outputs == {"a": "ok"}'
+
+      - name: Install Studio from the built wheel and prepare Chromium
+        run: |
+          wheels=(dist/*.whl)
+          /tmp/aether-core/bin/pip install "${wheels[0]}[server]" playwright
+          /tmp/aether-core/bin/python -m playwright install --with-deps chromium
+      - name: Run Studio in a desktop and mobile browser
+        working-directory: ${{ runner.temp }}
+        run: |
+          /tmp/aether-core/bin/python -m aetheragents.studio --port 8765 &
+          studio_pid=$!
+          trap 'kill "$studio_pid"' EXIT
+          curl --silent --show-error --fail --retry-connrefused --retry 12 --retry-delay 1 \
+            http://127.0.0.1:8765/studio/ --output /dev/null
+          /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_studio.py" http://127.0.0.1:8765/studio/

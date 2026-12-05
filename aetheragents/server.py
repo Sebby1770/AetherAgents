@@ -13,6 +13,7 @@ import json
 import math
 import threading
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -106,12 +107,37 @@ async def _close_stream(stream: Any) -> None:
             await close()
 
 
+def _managed_response(
+    body: AsyncIterator[str], media_type: str, release: Callable[[], None]
+) -> Any:
+    """Close and drain a stream even when a client disconnects during send."""
+    from fastapi.responses import StreamingResponse
+
+    class ManagedStreamingResponse(StreamingResponse):
+        async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                try:
+                    await _close_stream(self.body_iterator)
+                finally:
+                    release()
+
+    return ManagedStreamingResponse(
+        body, media_type=media_type,
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 def create_app(
     agents: dict[str, Agent],
     *,
     request_timeout_s: float | None = None,
     max_concurrency: int | None = None,
     api_key: str | None = None,
+    studio: bool = False,
+    studio_workflow_file: str | Path | None = None,
+    studio_factory: str = "build_workflow",
 ) -> Any:
     """Build an agent HTTP API with optional authentication and execution limits.
 
@@ -124,6 +150,10 @@ def create_app(
     ``api_key`` protects every agent route with Bearer authentication; ``/health``
     stays public. This app does not provide TLS, distributed admission control,
     or isolation for mutable state shared by agent instances.
+
+    Set ``studio=True`` to serve the bundled workflow console at ``/studio/``.
+    Passing ``studio_workflow_file`` also enables Studio and loads a trusted
+    Python factory. Its API shares this app's auth, deadline and admission limits.
 
     Run failures return ``{"error": {"type": ..., "message": ...}}`` with an
     appropriate HTTP status. Stream failures emit one terminal ``error`` event;
@@ -149,7 +179,7 @@ def create_app(
     try:
         from fastapi import Depends, FastAPI, Header, HTTPException
         from fastapi.exceptions import RequestValidationError
-        from fastapi.responses import JSONResponse, StreamingResponse
+        from fastapi.responses import JSONResponse
     except ImportError as exc:  # pragma: no cover - depends on env
         raise ImportError(
             "FastAPI is not installed. Install it with: pip install 'aetheragents[server]'"
@@ -286,21 +316,10 @@ def create_app(
                 finally:
                     release()
 
-        class ManagedStreamingResponse(StreamingResponse):
-            async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-                try:
-                    await super().__call__(scope, receive, send)
-                finally:
-                    try:
-                        # Disconnects can occur while writing a yielded chunk,
-                        # before the iterator is resumed or even started.
-                        await _close_stream(self.body_iterator)
-                    finally:
-                        release()
+        return _managed_response(gen(), "text/event-stream", release)
 
-        return ManagedStreamingResponse(
-            gen(), media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
+    if studio or studio_workflow_file is not None:
+        from .studio import _mount_studio
 
+        _mount_studio(app, dependencies, reserve, request_timeout_s, studio_workflow_file, studio_factory)
     return app

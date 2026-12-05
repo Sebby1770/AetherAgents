@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+
+- **AetherAgents Studio** runs three offline workflow templates or a trusted
+  Python workflow factory in a bundled web interface with a live dependency
+  graph, node inspection, cancellation and browser-local run history. Launch
+  with `python -m aetheragents.studio` or set `studio=True` on an existing
+  HTTP app to share authentication and run limits.
 - **Workflow event streams**: `WorkflowGraph.astream` emits detached lifecycle
   snapshots and saves checkpoints before terminal node events. Closing the stream
   cancels and drains unfinished tasks; concurrent use of one graph is rejected.

@@ -23,6 +23,31 @@ agent = Agent("calc", MockProvider([[("add", {"a": 2, "b": 2})], "It's 4."]), to
 print(agent.run("What is 2 + 2?").output)   # -> It's 4.
 ```
 
+## Try AetherAgents Studio
+
+Run a four-agent workflow and watch two specialists work in parallel before the
+editor combines their outputs. Studio includes a research brief, release plan,
+and incident review. Each uses the local `MockProvider` and runs without model
+credentials or an external service.
+
+From the root of this checkout, in a Python 3.10+ virtual environment, run
+
+```bash
+python -m pip install -e '.[server]'
+python -m aetheragents.studio
+```
+
+Open [Studio on localhost](http://127.0.0.1:8000/studio/), choose a workflow,
+and select **Run workflow**. Edit the task and select **Start run**. Select a
+node to inspect its output or open **Run history** to revisit the whole run.
+
+![AetherAgents Studio workflow overview with an interactive graph, run metrics and recent runs](docs/images/studio.png)
+
+To open your own graph, pass a trusted factory file with
+`--workflow-file examples/workflow_cli.py`. For hosting options, authenticated
+access and the streaming API, see the
+[Studio operations guide](docs/operations.md#aetheragents-studio).
+
 ---
 
 ## Why AetherAgents
