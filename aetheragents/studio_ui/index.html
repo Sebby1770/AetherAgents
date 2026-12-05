@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#191727" />
+    <title>AetherAgents Studio</title>
+    <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./assets/studio.css" />
+    <link rel="stylesheet" href="./assets/topology.css" />
+    <script defer src="./assets/topology.js"></script>
+    <script defer src="./assets/studio.js"></script>
+  </head>
+  <body>
+    <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <defs>
+        <symbol id="i-workflows" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="7" height="7" rx="1.5" />
+          <rect x="14" y="3" width="7" height="7" rx="1.5" />
+          <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </symbol>
+        <symbol id="i-history" viewBox="0 0 24 24">
+          <path d="M3 11a9 9 0 1 1 2.4 7M3 5v6h6M12 7v5l3 2" />
+        </symbol>
+        <symbol id="i-agents" viewBox="0 0 24 24">
+          <rect x="4" y="7" width="16" height="13" rx="4" />
+          <path d="M12 3v4M2 12h2m16 0h2M8 12v2m8-2v2m-6 3h4" />
+        </symbol>
+        <symbol id="i-book" viewBox="0 0 24 24">
+          <path
+            d="M3 4.5C6 3 9 3 12 5c3-2 6-2 9-.5V19c-3-1.5-6-1.5-9 .5C9 17.5 6 17.5 3 19zM12 5v14.5"
+          />
+        </symbol>
+        <symbol id="i-github" viewBox="0 0 24 24">
+          <path
+            d="M9 21v-3c0-.8.2-1.4.8-1.9-3.8.4-6.2-1.6-6.2-5.2 0-1.3.5-2.4 1.3-3.3-.3-.9-.3-2.3.2-3.2 1.1 0 2.3.5 3.4 1.2a12 12 0 0 1 7 0c1.1-.7 2.3-1.2 3.4-1.2.5.9.5 2.3.2 3.2.8.9 1.3 2 1.3 3.3 0 3.6-2.3 5.6-6.2 5.2.7.5.8 1.3.8 2V21M9 19c-2.4.9-3.9-.1-4.7-1.6-.4-.7-.8-1.2-1.6-1.4"
+          />
+        </symbol>
+        <symbol id="i-workspace" viewBox="0 0 24 24">
+          <rect x="3" y="5" width="18" height="15" rx="3" />
+          <path d="M3 10h18M9 10v10" />
+        </symbol>
+        <symbol id="i-stack" viewBox="0 0 24 24">
+          <path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5" />
+        </symbol>
+        <symbol id="i-play" viewBox="0 0 24 24">
+          <path d="m8 5 11 7-11 7z" fill="currentColor" stroke-linejoin="round" />
+        </symbol>
+        <symbol id="i-cancel" viewBox="0 0 24 24">
+          <rect x="6" y="6" width="12" height="12" rx="2" />
+        </symbol>
+        <symbol id="i-down" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5" /></symbol>
+        <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></symbol>
+        <symbol id="i-cross" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18" /></symbol>
+        <symbol id="i-topology" viewBox="0 0 24 24">
+          <circle cx="5" cy="12" r="2.5" />
+          <circle cx="18" cy="5" r="2.5" />
+          <circle cx="18" cy="19" r="2.5" />
+          <path d="m7.5 11 8-5m-8 7 8 5" />
+        </symbol>
+        <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5" /></symbol>
+        <symbol id="i-success" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="m8 12 3 3 5-6" />
+        </symbol>
+        <symbol id="i-clock" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="8.5" />
+          <path d="M12 7v5l3.5 2" />
+        </symbol>
+        <symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6M12 18h8" /></symbol>
+        <symbol id="i-chip" viewBox="0 0 24 24">
+          <rect x="5" y="5" width="14" height="14" rx="3" />
+          <rect x="9" y="9" width="6" height="6" rx="1" />
+          <path d="M9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3" />
+        </symbol>
+      </defs>
+    </svg>
+    <a class="skip" href="#main">Skip to workspace</a>
+    <button id="nav-backdrop" aria-label="Close navigation" tabindex="-1"></button>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <span class="brand-sigil" aria-hidden="true"><i></i><i></i><i></i></span>
+        <div>
+          <strong>Aether<span>Agents</span></strong
+          ><small>STUDIO</small>
+        </div>
+      </div>
+      <div class="sidebar-nav">
+        <p class="group-label">Workspace</p>
+        <nav aria-label="Workspace">
+          <button data-view="workflows" class="nav-link active" aria-current="page">
+            <svg class="icon" aria-hidden="true"><use href="#i-workflows"></use></svg>Workflows
+          </button>
+          <button data-view="history" class="nav-link">
+            <svg class="icon" aria-hidden="true"><use href="#i-history"></use></svg>Run history
+          </button>
+          <button data-view="agents" class="nav-link">
+            <svg class="icon" aria-hidden="true"><use href="#i-agents"></use></svg>Agent directory
+          </button>
+        </nav>
+        <p class="group-label resources">Resources</p>
+        <nav aria-label="Resources">
+          <a class="nav-link" href="../docs" target="_blank" rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-book"></use></svg>API reference</a
+          >
+          <a
+            class="nav-link"
+            href="https://github.com/Sebby1770/AetherAgents"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github"></use></svg>GitHub
+            repository</a
+          >
+        </nav>
+      </div>
+      <div class="side-foot">
+        <span class="terminal-icon"
+          ><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg
+        ></span>
+        <div><strong>Local workspace</strong><small data-workspace-source>Connecting</small></div>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="crumb">
+          <button
+            id="nav-toggle"
+            type="button"
+            aria-label="Open navigation"
+            aria-controls="sidebar"
+            aria-expanded="false"
+          >
+            <svg class="icon" aria-hidden="true"><use href="#i-menu"></use></svg></button
+          ><span class="crumb-icon"
+            ><svg class="icon" aria-hidden="true"><use href="#i-workspace"></use></svg></span
+          ><span>Workspace</span><span class="slash" aria-hidden="true">/</span
+          ><strong data-current-view>Workflows</strong>
+        </div>
+        <div class="runtime-pill">
+          <span class="runtime-led"></span><span data-runtime-status>Connecting</span>
+        </div>
+      </header>
+      <main id="main" tabindex="-1">
+        <div class="intro">
+          <div>
+            <h1 data-page-title>Workflow overview</h1>
+            <p data-page-description>Run multi-agent workflows and inspect their execution.</p>
+          </div>
+          <div class="intro-actions">
+            <button class="button secondary" type="button" data-action="cancel-run" hidden>
+              <svg class="icon" aria-hidden="true"><use href="#i-cancel"></use></svg>Cancel run</button
+            ><button class="button primary" type="button" data-action="run">
+              <svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>Run workflow
+            </button>
+          </div>
+        </div>
+        <div id="studio-notice" role="status" hidden></div>
+        <noscript>Enable JavaScript to use the workflow studio.</noscript>
+        <div data-panel="workflows">
+          <section class="map-card" aria-labelledby="map-title">
+            <header class="map-header">
+              <div class="map-heading">
+                <span class="map-icon"
+                  ><svg class="icon" aria-hidden="true"><use href="#i-topology"></use></svg
+                ></span>
+                <h2 id="map-title">Workflow topology</h2>
+              </div>
+              <div class="select-wrap">
+                <label class="sr-only" for="workflow-select">Select workflow</label
+                ><select id="workflow-select">
+                  <option>Loading workflows…</option></select
+                ><svg class="icon" aria-hidden="true"><use href="#i-down"></use></svg>
+              </div>
+            </header>
+            <div id="topology" aria-label="Workflow topology"></div>
+          </section>
+          <section class="metrics" aria-label="Workflow metrics">
+            <article class="metric agents">
+              <div class="metric-head">
+                <span class="metric-icon"
+                  ><svg class="icon" aria-hidden="true"><use href="#i-agents"></use></svg
+                ></span>
+                <h3>Workflow agents</h3>
+              </div>
+              <strong data-metric="agents">—</strong
+              ><span class="metric-note">In selected workflow</span>
+            </article>
+            <article class="metric runs">
+              <div class="metric-head">
+                <span class="metric-icon"
+                  ><svg class="icon" aria-hidden="true"><use href="#i-stack"></use></svg
+                ></span>
+                <h3>Recent runs</h3>
+              </div>
+              <strong data-metric="runs">0</strong
+              ><span class="metric-note">Latest 30 in this browser</span>
+            </article>
+            <article class="metric success">
+              <div class="metric-head">
+                <span class="metric-icon"
+                  ><svg class="icon" aria-hidden="true"><use href="#i-success"></use></svg
+                ></span>
+                <h3>Success rate</h3>
+              </div>
+              <strong data-metric="success">—</strong
+              ><span class="metric-note">Across finished runs</span>
+            </article>
+            <article class="metric duration">
+              <div class="metric-head">
+                <span class="metric-icon"
+                  ><svg class="icon" aria-hidden="true"><use href="#i-clock"></use></svg
+                ></span>
+                <h3>Avg. duration</h3>
+              </div>
+              <strong data-metric="duration">—</strong
+              ><span class="metric-note">Across finished runs</span>
+            </article>
+          </section>
+          <section class="table-card" aria-labelledby="recent-title">
+            <header class="section-head">
+              <h2 id="recent-title">Recent runs</h2>
+              <button type="button" class="small-button" data-action="history">View history</button>
+            </header>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Workflow run</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Duration</th>
+                    <th scope="col">Started</th>
+                    <th scope="col"><span class="sr-only">Details</span></th>
+                  </tr>
+                </thead>
+                <tbody id="recent-runs"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+        <div data-panel="history" hidden>
+          <section class="table-card" aria-label="Run history">
+            <div class="history-toolbar" role="search" aria-label="Filter run history">
+              <label class="history-search"
+                ><span class="sr-only">Search workflow or prompt</span
+                ><input type="search" id="history-search" placeholder="Search workflow or prompt"
+              /></label>
+              <div class="status-filter">
+                <label for="history-status">Status</label
+                ><select id="history-status">
+                  <option value="">All statuses</option>
+                  <option value="completed">Completed</option>
+                  <option value="running">Running</option>
+                  <option value="failed">Failed</option>
+                  <option value="cancelled">Cancelled</option>
+                </select>
+              </div>
+              <span class="history-count" id="history-count" role="status"></span>
+            </div>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Workflow run</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Duration</th>
+                    <th scope="col">Started</th>
+                    <th scope="col"><span class="sr-only">Details</span></th>
+                  </tr>
+                </thead>
+                <tbody id="history-runs"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+        <div data-panel="agents" hidden>
+          <section id="agent-list" aria-label="Agent directory"></section>
+        </div>
+      </main>
+    </div>
+    <dialog id="run-dialog" aria-labelledby="run-title">
+      <form id="run-form">
+        <div class="dialog-head">
+          <span class="dialog-graphic"
+            ><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg></span
+          ><button
+            type="button"
+            class="icon-button"
+            aria-label="Close dialog"
+            data-action="close-dialog"
+          >
+            <svg class="icon" aria-hidden="true"><use href="#i-cross"></use></svg>
+          </button>
+        </div>
+        <h2 id="run-title">Run workflow</h2>
+        <p class="dialog-sub" data-workflow-name></p>
+        <label for="run-prompt">Task prompt</label
+        ><textarea id="run-prompt" maxlength="4000" rows="5" required></textarea>
+        <div class="dialog-actions">
+          <button type="button" data-action="close-dialog" class="button secondary">Cancel</button
+          ><button type="submit" id="run-submit" class="button primary">
+            <svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg>Start run
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="detail-dialog" aria-labelledby="detail-title">
+      <div class="detail-head">
+        <h2 id="detail-title">Run details</h2>
+        <button
+          type="button"
+          class="icon-button"
+          aria-label="Close dialog"
+          data-action="close-dialog"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#i-cross"></use></svg>
+        </button>
+      </div>
+      <div id="detail-content"></div>
+    </dialog>
+    <dialog id="auth-dialog" aria-labelledby="auth-title" aria-describedby="auth-hint">
+      <form id="auth-form" autocomplete="off">
+        <div class="dialog-head">
+          <span class="dialog-graphic"
+            ><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg></span
+          ><button
+            type="button"
+            class="icon-button"
+            aria-label="Close dialog"
+            data-action="close-dialog"
+          >
+            <svg class="icon" aria-hidden="true"><use href="#i-cross"></use></svg>
+          </button>
+        </div>
+        <h2 id="auth-title">Connect to runtime</h2>
+        <p class="dialog-sub" id="auth-hint">
+          This runtime requires an API key. Studio keeps it in memory until you leave or reload this
+          page.
+        </p>
+        <label for="runtime-key">Runtime API key</label>
+        <input
+          id="runtime-key"
+          type="password"
+          autocomplete="off"
+          spellcheck="false"
+          required
+          aria-describedby="auth-message"
+        />
+        <p class="dialog-sub" id="auth-message" role="status"></p>
+        <div class="dialog-actions">
+          <button type="button" data-action="close-dialog" class="button secondary">Cancel</button
+          ><button type="submit" id="auth-submit" class="button primary">Connect</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

@@ -13,11 +13,12 @@ to the next provider. Programming errors propagate immediately.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from typing import Any
 
 from ..core.errors import ProviderError
 from ..core.messages import Message
-from .base import LLMProvider, LLMResponse
+from .base import LLMProvider, LLMResponse, StreamEvent, _managed_stream
 
 
 class FallbackProvider(LLMProvider):
@@ -65,3 +66,39 @@ class FallbackProvider(LLMProvider):
         raise ProviderError(
             "all fallback providers failed: " + "; ".join(errors)
         )
+
+    async def stream(
+        self,
+        messages: list[Message],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[StreamEvent]:
+        """Preserve native deltas; fall back only before the first event."""
+        self.attempts = []
+        self.last_provider = None
+        errors: list[str] = []
+        for provider in self.providers:
+            self.attempts.append(provider.name)
+            emitted = False
+            try:
+                async with _managed_stream(provider.stream(
+                    messages, tools=tools, model=model, temperature=temperature, **kwargs
+                )) as stream:
+                    async for event in stream:
+                        if event.type == "done":
+                            if event.response is None:
+                                raise ProviderError("Provider stream ended without a response")
+                            self.last_provider = provider.name
+                        emitted = True
+                        yield event
+                        if event.type == "done":
+                            return
+                    raise ProviderError("Provider stream ended without a done event")
+            except self.retry_on as exc:
+                if emitted:
+                    raise
+                errors.append(f"{provider.name}: {exc}")
+        raise ProviderError("all fallback providers failed: " + "; ".join(errors))

@@ -9,43 +9,18 @@ introspects the signature and type hints to build a proper schema, and adds a
 
 from __future__ import annotations
 
+import asyncio
 import inspect
-import types
+import json
 import typing
 from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from types import GenericAlias
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from .errors import ToolError, ToolNotFoundError
-
-_PRIMITIVE_SCHEMA = {
-    str: "string",
-    int: "integer",
-    float: "number",
-    bool: "boolean",
-    list: "array",
-    dict: "object",
-    tuple: "array",
-    set: "array",
-}
-
-# Fallback mapping by *name*, used when annotations are strings (e.g. when the
-# defining module uses ``from __future__ import annotations``).
-_NAME_SCHEMA = {
-    "str": "string",
-    "int": "integer",
-    "float": "number",
-    "bool": "boolean",
-    "list": "array",
-    "List": "array",
-    "dict": "object",
-    "Dict": "object",
-    "tuple": "array",
-    "set": "array",
-    "Any": "string",
-}
 
 
 class ToolResult(BaseModel):
@@ -66,6 +41,34 @@ class Tool:
     func: Callable[..., Any]
     parameters: dict[str, Any]
     is_async: bool
+    _argument_model: type[BaseModel] | None = field(default=None, repr=False)
+
+    def validate_arguments(self, args: dict[str, Any]) -> dict[str, Any]:
+        """Validate JSON arguments and return typed values for the callable.
+
+        Validation happens before any user code runs. Defaults, nested models,
+        enums and constrained annotations use the same model as the schema.
+        Manually constructed Tools retain their existing invocation behavior.
+        """
+        if not isinstance(args, dict):
+            raise ToolError("Tool arguments must be an object")
+        if self._argument_model is None:
+            return args
+        try:
+            validated = self._argument_model.model_validate_json(
+                json.dumps(args, allow_nan=False), strict=True
+            )
+        except (ValueError, TypeError) as exc:
+            raise ToolError(f"Invalid arguments for {self.name}: {exc}") from exc
+        # model_dump would turn nested models back into dictionaries, losing
+        # the Python types the callable explicitly requested.
+        return {
+            **{
+                info.alias or name: getattr(validated, name)
+                for name, info in type(validated).model_fields.items()
+            },
+            **(validated.model_extra or {}),
+        }
 
     def to_schema(self) -> dict[str, Any]:
         """Render in OpenAI / LiteLLM ``tools`` format."""
@@ -79,76 +82,65 @@ class Tool:
         }
 
 
-def _resolve_type(annotation: Any) -> tuple[str, bool]:
-    """Return ``(json_type, is_optional)`` for a type annotation.
+def _build_argument_model(func: Callable[..., Any]) -> type[BaseModel]:
+    """Compile a callable's accepted keyword arguments into a Pydantic model."""
+    try:
+        sig = inspect.signature(func)
+        hint_source = func if inspect.isroutine(func) else type(func).__call__
+        hints = typing.get_type_hints(hint_source, include_extras=True)
+    except (TypeError, NameError) as exc:
+        raise TypeError(f"Cannot resolve tool signature for {func!r}: {exc}") from exc
 
-    Handles real types, ``typing`` generics, PEP 604 unions (``int | None``)
-    and string annotations.
-    """
-    if annotation is inspect.Parameter.empty or annotation is None:
-        return "string", False
+    fields: dict[str, Any] = {}
+    extra: Literal["forbid", "allow"] = "forbid"
+    extra_annotation: Any = Any
+    for pname, param in sig.parameters.items():
+        if param.kind in (param.POSITIONAL_ONLY, param.VAR_POSITIONAL):
+            raise TypeError(
+                f"Tool parameter {pname!r} must accept keyword arguments; "
+                "positional-only parameters and *args are not supported"
+            )
+        annotation = hints.get(pname, param.annotation)
+        if annotation is inspect.Parameter.empty:
+            annotation = Any
+        if param.kind is param.VAR_KEYWORD:
+            extra = "allow"
+            extra_annotation = annotation
+            continue
+        default = ... if param.default is inspect.Parameter.empty else param.default
+        # Python permits names such as "model_config" and "_value" that
+        # collide with Pydantic internals. Aliases keep the public signature
+        # intact while using safe, private-to-this-model field names.
+        fields[f"argument_{len(fields)}"] = (annotation, Field(default=default, alias=pname))
 
-    # String annotation (deferred evaluation): parse leniently.
-    if isinstance(annotation, str):
-        optional = "None" in annotation or "Optional" in annotation
-        base = annotation.split("[", 1)[0].split("|", 1)[0].strip()
-        base = base.rsplit(".", 1)[-1]  # strip module qualifiers
-        return _NAME_SCHEMA.get(base, "string"), optional
+    config = ConfigDict(extra=extra, validate_default=True)
+    model_name = f"{getattr(func, '__name__', type(func).__name__)}Arguments"
+    if extra == "allow":
+        # Pydantic 2.7 accepts a typed extra annotation on a base class, but
+        # rejects Field(init=False) for this reserved name in create_model.
+        base = type("ExtraArguments", (BaseModel,), {
+            "__module__": __name__,
+            "__annotations__": {"__pydantic_extra__": GenericAlias(dict, (str, extra_annotation))},
+            "model_config": config,
+        })
+        return create_model(model_name, __base__=base, **fields)
+    return create_model(model_name, __config__=config, **fields)
 
-    origin = typing.get_origin(annotation)
-    # Optional[X] / Union[..., None] / X | None
-    if origin is typing.Union or origin is getattr(types, "UnionType", object()):
-        args = typing.get_args(annotation)
-        non_none = [a for a in args if a is not type(None)]
-        optional = len(non_none) != len(args)
-        if non_none:
-            inner, _ = _resolve_type(non_none[0])
-            return inner, optional
-        return "string", optional
 
-    if origin in (list, set, tuple, frozenset):
-        return "array", False
-    if origin is dict:
-        return "object", False
-
-    if isinstance(annotation, type):
-        return _PRIMITIVE_SCHEMA.get(annotation, "string"), False
-
-    name = getattr(annotation, "__name__", str(annotation))
-    return _NAME_SCHEMA.get(name, "string"), False
+def _parameters(model: type[BaseModel]) -> dict[str, Any]:
+    schema = model.model_json_schema()
+    schema.pop("title", None)
+    return schema
 
 
 def build_parameters(func: Callable[..., Any]) -> dict[str, Any]:
-    """Build a JSON-Schema ``parameters`` object from a function signature."""
-    sig = inspect.signature(func)
-    try:
-        hints = typing.get_type_hints(func)
-    except Exception:  # pragma: no cover - exotic annotations
-        hints = {}
+    """Build complete JSON Schema, including nested types and constraints.
 
-    properties: dict[str, Any] = {}
-    required: list[str] = []
-
-    for pname, param in sig.parameters.items():
-        if pname in ("self", "cls"):
-            continue
-        if param.kind in (param.VAR_POSITIONAL, param.VAR_KEYWORD):
-            continue
-
-        annotation = hints.get(pname, param.annotation)
-        json_type, optional = _resolve_type(annotation)
-        prop: dict[str, Any] = {"type": json_type}
-        if json_type == "array":
-            prop["items"] = {}
-        properties[pname] = prop
-
-        if param.default is inspect.Parameter.empty and not optional:
-            required.append(pname)
-
-    schema: dict[str, Any] = {"type": "object", "properties": properties}
-    if required:
-        schema["required"] = required
-    return schema
+    Nullable parameters are required unless the Python signature has a default.
+    Unsupported or unresolved annotations fail at registration instead of
+    advertising an inaccurate schema to the model.
+    """
+    return _parameters(_build_argument_model(func))
 
 
 def make_tool(
@@ -158,12 +150,15 @@ def make_tool(
     description: str | None = None,
 ) -> Tool:
     """Wrap a callable into a :class:`Tool` with a generated schema."""
+    argument_model = _build_argument_model(func)
     return Tool(
-        name=name or func.__name__,
+        name=name or str(getattr(func, "__name__", type(func).__name__)),
         description=(description or inspect.getdoc(func) or "").strip(),
         func=func,
-        parameters=build_parameters(func),
-        is_async=inspect.iscoroutinefunction(func),
+        parameters=_parameters(argument_model),
+        is_async=inspect.iscoroutinefunction(func)
+        or inspect.iscoroutinefunction(type(func).__call__),
+        _argument_model=argument_model,
     )
 
 
@@ -247,7 +242,11 @@ class ToolRegistry:
             raise ToolNotFoundError(name)
         t = self._tools[name]
         try:
-            result = t.func(**(args or {}))
+            arguments = t.validate_arguments(args)
+            if t.is_async:
+                result = t.func(**arguments)
+            else:
+                result = await asyncio.to_thread(t.func, **arguments)
             if inspect.isawaitable(result):
                 result = await result
         except ToolError as exc:

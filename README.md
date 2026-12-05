@@ -23,6 +23,31 @@ agent = Agent("calc", MockProvider([[("add", {"a": 2, "b": 2})], "It's 4."]), to
 print(agent.run("What is 2 + 2?").output)   # -> It's 4.
 ```
 
+## Try AetherAgents Studio
+
+Run a four-agent workflow and watch two specialists work in parallel before the
+editor combines their outputs. Studio includes a research brief, release plan,
+and incident review. Each uses the local `MockProvider` and runs without model
+credentials or an external service.
+
+From the root of this checkout, in a Python 3.10+ virtual environment, run
+
+```bash
+python -m pip install -e '.[server]'
+python -m aetheragents.studio
+```
+
+Open [Studio on localhost](http://127.0.0.1:8000/studio/), choose a workflow,
+and select **Run workflow**. Edit the task and select **Start run**. Select a
+node to inspect its output or open **Run history** to revisit the whole run.
+
+![AetherAgents Studio workflow overview with an interactive graph, run metrics and recent runs](docs/images/studio.png)
+
+To open your own graph, pass a trusted factory file with
+`--workflow-file examples/workflow_cli.py`. For hosting options, authenticated
+access and the streaming API, see the
+[Studio operations guide](docs/operations.md#aetheragents-studio).
+
 ---
 
 ## Why AetherAgents
@@ -35,8 +60,10 @@ print(agent.run("What is 2 + 2?").output)   # -> It's 4.
 | 📦 **Structured output** | `run(prompt, response_model=MyModel)` returns a validated Pydantic instance, with automatic schema-violation retries. |
 | 🛠️ **Real tool schemas** | The `@tool` decorator generates JSON-Schema from your function signature and type hints — no hand-written specs. Built-in calculator / clock / HTTP tools included. |
 | 🤝 **Multi-agent** | Sequential, parallel, route, **debate**, **map-reduce**, **handoff**, **supervise**, **consensus**, **workflow**, and agent-as-tool delegation. |
-| 🧠 **Memory & sessions** | Rolling window + long-term vector recall, JSON-persisted `Session`s, **session forks**, and **compact** to drop old turns. |
-| 🛡️ **Guardrails & budgets** | Input/output hooks plus hard **cost budgets** (`max_cost_usd`) and human **tool approval**. |
+| 🔗 **Resumable graphs** | Dependency-based workflows, bounded concurrency, per-task timeouts, atomic checkpoints, and recovery that reuses completed tasks. |
+| 📊 **Operational tooling** | Live workflow events, session/workflow CLI commands, isolated concurrent evaluations, per-completion costs, and optional HTTP authentication and execution limits. |
+| 🧠 **Memory & sessions** | Bounded rolling window + long-term vector recall, atomically saved `Session`s, **session forks**, and **compact** to drop old turns. |
+| 🛡️ **Guardrails & budgets** | Input/output hooks, **cost budgets** checked after completions (`max_cost_usd`), and human **tool approval**. |
 | 💰 **Cost tracking** | `result.cost_usd` estimates spend per run; export full traces as JSON or **self-contained HTML**. |
 | ✅ **Testable** | Deterministic mock provider, offline **eval harness**, and a full unit suite — no API keys. |
 | 🔭 **Observable & resilient** | Optional OpenTelemetry, step traces, `RetryingProvider`, `CircuitBreakerProvider`, `FallbackProvider`, `RateLimitedProvider`, Mermaid team diagrams. |
@@ -124,6 +151,10 @@ async for event in agent.astream("What's the weather in Melbourne?"):
         final = event.result                        # full AgentResult
 ```
 
+When output guardrails or a `response_model` are configured, text is buffered
+until it passes validation, then emitted as a complete delta. Without those
+checks, native text streaming remains incremental.
+
 ### Structured output
 
 Ask for a Pydantic model and get a validated instance back. Invalid answers are
@@ -144,7 +175,10 @@ result.parsed.country        # -> "Australia", guaranteed schema-valid
 ### Tools
 
 Decorate any function with `@tool()`. The argument schema is derived from the
-signature — required vs optional, and JSON types from your annotations.
+signature, including nested models, collections, enums, `Literal`, and Pydantic
+constraints. Arguments are validated before your function executes. Nullable
+parameters remain required unless the signature supplies a default; unexpected
+arguments and invalid types become tool errors the agent can correct.
 
 ```python
 @tool(description="Search the knowledge base.")
@@ -439,10 +473,63 @@ agent = Agent("scribe", provider, tools=cache.wrap_all([word_count]))
 `FallbackProvider` tries the next provider only after `ProviderError`.
 `ToolCache` returns the first result for identical tool arguments.
 
+### Dependency graphs and checkpoint recovery
+
+Run independent tasks concurrently, then feed their outputs to a dependent task:
+
+```python
+from aetheragents import Agent, MockProvider, WorkflowGraph
+
+graph = WorkflowGraph(
+    [
+        Agent("researcher", MockProvider(["Research findings"])),
+        Agent("reviewer", MockProvider(["Risks and constraints"])),
+        Agent("writer", MockProvider(["Final report"])),
+    ],
+    [
+        {"id": "research", "agent": "researcher"},
+        {"id": "risks", "agent": "reviewer"},
+        {"id": "report", "agent": "writer", "depends_on": ["research", "risks"],
+         "prompt": "{input}\nFindings: {research}\nRisks: {risks}", "timeout_s": 60},
+    ],
+    max_concurrency=2,
+)
+
+result = graph.run("Prepare a launch plan", checkpoint="runs/launch.json")
+print(result.outputs["report"])
+print(graph.to_mermaid())
+
+# After a failure or process restart, reuse completed nodes:
+result = graph.run("Prepare a launch plan", checkpoint="runs/launch.json", resume=True)
+```
+
+Use `await graph.arun(...)` inside an event loop. A failed task blocks its
+descendants while unrelated branches finish. Invalid graphs are rejected before
+any model calls. Checkpoints recover at task boundaries; interrupted tools may
+run again, so side effects should be idempotent. See the
+[workflow guide](docs/workflows.md) for recovery semantics and limitations.
+
+Existing parallel patterns also accept `max_concurrency`:
+
+```python
+results = await orch.parallel("Review this plan", max_concurrency=3)
+vote = await orch.consensus("Choose an approach", max_concurrency=3)
+```
+
 ## Development
 
+The [operations guide](docs/operations.md) covers CLI session resume, workflow
+progress streams, concurrent evaluations, captured costs, and HTTP service limits.
+
 ```bash
-pip install -e '.[dev]'
+aetheragents workflow --workflow-file examples/workflow_cli.py --dry-run
+aetheragents workflow "Plan a release" --workflow-file examples/workflow_cli.py --events
+aetheragents run "hello" --session runs/chat.json --json
+aetheragents eval examples/eval_cases.jsonl --concurrency 4 --json runs/eval.json
+```
+
+```bash
+pip install -e '.[dev,server]'
 pytest          # fully offline
 ruff check .    # lint
 aetheragents doctor
@@ -454,6 +541,8 @@ Run the examples:
 python examples/quickstart.py
 python examples/research_team.py
 python examples/streaming_and_structured.py
+python examples/durable_workflow.py
+python examples/async_evaluation.py
 ```
 
 ## Roadmap

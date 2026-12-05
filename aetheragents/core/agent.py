@@ -13,13 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import aclosing, asynccontextmanager
 from html import escape
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..llm.base import LLMProvider, LLMResponse, Usage
 from ..telemetry import span
@@ -41,6 +45,17 @@ StepCallback = Callable[["Step"], None]
 ToolApproval = Callable[[str, dict[str, Any]], bool]
 
 
+@asynccontextmanager
+async def _managed_stream(stream: AsyncIterator[Any]) -> AsyncIterator[AsyncIterator[Any]]:
+    """Close provider streams promptly when a consumer cancels or closes a run."""
+    try:
+        yield stream
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            await close()
+
+
 class Step(BaseModel):
     """One observable event in an agent run (tool call, result, or final answer)."""
 
@@ -49,6 +64,20 @@ class Step(BaseModel):
     content: str | None = None
     arguments: dict[str, Any] = Field(default_factory=dict)
     ok: bool = True
+
+
+class CompletionUsage(BaseModel):
+    """Usage and price captured for one completed provider response.
+
+    Failed provider attempts that return no usage cannot be accounted for here.
+    ``cost_usd=None`` means no price estimate was available for this completion.
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    model: str | None = None
+    usage: Usage = Field(default_factory=Usage)
+    cost_usd: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class AgentResult(BaseModel):
@@ -63,6 +92,12 @@ class AgentResult(BaseModel):
     model: str | None = None
     #: The validated ``response_model`` instance when structured output was requested.
     parsed: Any = None
+    #: Captured usage and estimated cost for every successful provider response.
+    completions: list[CompletionUsage] = Field(default_factory=list)
+    #: Unique identifier for this invocation, retained in exported traces.
+    run_id: str = Field(default_factory=lambda: uuid4().hex)
+    #: Elapsed wall time, or None for results built outside the agent runtime.
+    duration_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     @property
     def tool_calls(self) -> list[Step]:
@@ -70,7 +105,15 @@ class AgentResult(BaseModel):
 
     @property
     def cost_usd(self) -> float | None:
-        """Estimated USD cost of this run, or ``None`` for unknown models."""
+        """Sum captured completion costs, or None if any estimate is unknown.
+
+        Legacy/manual results without completion records use ``model`` and
+        aggregate usage to retain compatibility with existing saved traces.
+        """
+        if self.completions:
+            if any(completion.cost_usd is None for completion in self.completions):
+                return None
+            return math.fsum(completion.cost_usd for completion in self.completions if completion.cost_usd is not None)
         from ..costs import estimate_cost
 
         return estimate_cost(self.model, self.usage)
@@ -84,10 +127,13 @@ class AgentResult(BaseModel):
         cost = self.cost_usd
         return {
             "agent": self.agent,
+            "run_id": self.run_id,
+            "duration_s": self.duration_s,
             "output": self.output,
             "model": self.model,
             "cost_usd": cost,
             "usage": self.usage.model_dump(),
+            "completions": [completion.model_dump(mode="json") for completion in self.completions],
             "steps": [s.model_dump(mode="json") for s in self.steps],
             "messages": [
                 m.model_dump(mode="json", exclude_none=True) for m in self.messages
@@ -254,12 +300,14 @@ def _timeout_tool_result(name: str, timeout: float) -> ToolResult:
     )
 
 
-def _estimate_spent(model: str | None, usage: Usage) -> float:
-    """Return estimated spend, treating unknown/None cost as 0.0 for budgets."""
-    from ..costs import estimate_cost
-
-    cost = estimate_cost(model, usage)
-    return 0.0 if cost is None else cost
+def _validate_budget(budget: float | None) -> None:
+    if budget is not None and (
+        isinstance(budget, bool)
+        or not isinstance(budget, (int, float))
+        or not math.isfinite(budget)
+        or budget < 0
+    ):
+        raise ValueError("max_cost_usd must be finite and >= 0")
 
 
 class Agent:
@@ -286,6 +334,7 @@ class Agent:
         parallel_tools: bool = False,
         tool_timeout_s: float | None = None,
     ) -> None:
+        _validate_budget(max_cost_usd)
         self.name = name
         self.provider = provider
         self.instructions = instructions
@@ -323,17 +372,29 @@ class Agent:
         those retries) counts against ``max_steps``.
 
         ``max_cost_usd`` overrides the agent-level budget for this run only.
+        Budgets sum known completion prices, checked after each response;
+        unknown model costs contribute zero to the budget but leave the final
+        result's total cost unknown. Failed attempts without usage are excluded.
+        When output guardrails or structured output are configured, text is
+        buffered until it passes validation, then emitted as a single delta.
+        Model/validation failures and abandoned streams do not add turns to
+        memory or the session. External memory stores manage their own writes.
         """
+        from ..costs import estimate_cost
+
         budget = max_cost_usd if max_cost_usd is not None else self.max_cost_usd
+        _validate_budget(budget)
+        started = time.perf_counter()
+        run_id = uuid4().hex
         prompt = apply_guardrails(prompt, self.input_guardrails)
         messages = self._build_messages(prompt, extra_messages, session, response_model)
         session_start = len(messages) - 1  # the user prompt onwards is new history
-        if self.memory is not None:
-            self.memory.add_message("user", prompt)
+        buffer_output = bool(self.output_guardrails) or response_model is not None
 
         schemas = self.tools.get_schemas() or None
         steps: list[Step] = []
         usage = Usage()
+        completions: list[CompletionUsage] = []
         output: str | None = None
         model_used: str | None = None
         parsed: BaseModel | None = None
@@ -343,36 +404,49 @@ class Agent:
         with span("agent.run", agent=self.name):
             for _ in range(self.max_steps):
                 resp: LLMResponse | None = None
-                async for event in self.provider.stream(
+                stream = self.provider.stream(
                     messages,
                     tools=schemas,
                     model=self.model,
                     temperature=self.temperature,
-                ):
-                    if event.type == "delta" and event.delta:
-                        yield AgentEvent(type="delta", delta=event.delta)
-                    elif event.type == "done":
-                        resp = event.response
+                )
+                async with _managed_stream(stream):
+                    async for event in stream:
+                        if event.type == "delta" and event.delta and not buffer_output:
+                            yield AgentEvent(type="delta", delta=event.delta)
+                        elif event.type == "done":
+                            resp = event.response
                 if resp is None:
                     raise ProviderError(
                         f"Provider '{self.provider.name}' stream ended without a 'done' event."
                     )
 
                 usage = usage + resp.usage
-                model_used = resp.model or model_used
-                self._check_budget(budget, model_used, usage)
-                messages.append(
-                    Message.assistant(content=resp.content, tool_calls=resp.tool_calls)
-                )
-
-                if resp.has_tool_calls:
-                    async for event in self._handle_tool_calls(resp.tool_calls, steps, messages):
-                        yield event
-                    continue
-
+                model_used = resp.model or self.model
+                completions.append(CompletionUsage(
+                    model=model_used,
+                    usage=resp.usage.model_copy(deep=True),
+                    cost_usd=estimate_cost(model_used, resp.usage),
+                ))
+                spent = math.fsum(c.cost_usd for c in completions if c.cost_usd is not None)
+                self._check_budget(budget, spent)
                 final_text = resp.content
                 if final_text is not None and self.output_guardrails:
                     final_text = apply_guardrails(final_text, self.output_guardrails)
+                messages.append(
+                    Message.assistant(content=final_text, tool_calls=resp.tool_calls)
+                )
+
+                if resp.has_tool_calls:
+                    # Intermediate narration is not a structured final answer.
+                    if buffer_output and response_model is None and final_text:
+                        yield AgentEvent(type="delta", delta=final_text)
+                    async with aclosing(
+                        self._handle_tool_calls(resp.tool_calls, steps, messages)
+                    ) as tool_events:
+                        async for event in tool_events:
+                            yield event
+                    continue
 
                 if response_model is not None:
                     try:
@@ -390,6 +464,8 @@ class Agent:
                         continue
 
                 output = final_text
+                if buffer_output and output:
+                    yield AgentEvent(type="delta", delta=output)
                 step = Step(type="final", content=output)
                 self._record(steps, step)
                 yield AgentEvent(type="step", step=step)
@@ -401,11 +477,20 @@ class Agent:
                     f"Agent '{self.name}' exceeded max_steps={self.max_steps}"
                 )
 
-        if self.memory is not None and output is not None:
-            self.memory.add_message("assistant", output)
         if session is not None:
+            previous_length = len(session.messages)
             session.extend(messages[session_start:])
-            session.maybe_autosave()
+            try:
+                session.maybe_autosave()
+            except Exception:
+                # A failed write must not leave an apparently committed turn
+                # in memory when the caller retries the run.
+                del session.messages[previous_length:]
+                raise
+        if self.memory is not None:
+            self.memory.add_message("user", prompt)
+            if output is not None:
+                self.memory.add_message("assistant", output)
 
         yield AgentEvent(
             type="result",
@@ -417,6 +502,9 @@ class Agent:
                 usage=usage,
                 model=model_used,
                 parsed=parsed,
+                completions=completions,
+                run_id=run_id,
+                duration_s=time.perf_counter() - started,
             ),
         )
 
@@ -486,9 +574,19 @@ class Agent:
             yield AgentEvent(type="step", step=step)
 
         if self.parallel_tools and len(tool_calls) > 1:
-            results = await asyncio.gather(
-                *(self._execute_tool(call.name, call.arguments) for call in tool_calls)
-            )
+            tasks = [
+                asyncio.create_task(self._execute_tool(call.name, call.arguments))
+                for call in tool_calls
+            ]
+            try:
+                results = await asyncio.gather(*tasks)
+            finally:
+                # gather() alone propagates the first exception while leaving
+                # sibling tools running. Drain them before the run exits.
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         else:
             results = [
                 await self._execute_tool(call.name, call.arguments) for call in tool_calls
@@ -543,7 +641,7 @@ class Agent:
                 return await asyncio.wait_for(
                     self.tools.execute(name, args), timeout=timeout
                 )
-            except TimeoutError:
+            except asyncio.TimeoutError:
                 return timed_out
 
         # Sync tools can block the loop; run them off-thread and time the wait.
@@ -574,7 +672,7 @@ class Agent:
         except ToolNotFoundError:
             raise
         try:
-            result = tool.func(**(args or {}))
+            result = tool.func(**tool.validate_arguments(args or {}))
         except ToolError as exc:
             return ToolResult(
                 content=f"Error: {exc}", summary="Tool error", ok=False, error=str(exc)
@@ -586,16 +684,17 @@ class Agent:
                 ok=False,
                 error=str(exc),
             )
+        if isinstance(result, ToolResult):
+            return result
         text = str(result)
         return ToolResult(content=text, summary=text[:300], ok=True)
 
     # -- budget -----------------------------------------------------------------
     def _check_budget(
-        self, budget: float | None, model: str | None, usage: Usage
+        self, budget: float | None, spent: float
     ) -> None:
         if budget is None:
             return
-        spent = _estimate_spent(model, usage)
         if spent > budget:
             raise BudgetExceeded(
                 f"Agent '{self.name}' exceeded budget "
@@ -644,13 +743,15 @@ class Agent:
         if session is not None:
             # The session owns the verbatim history; memory then only
             # contributes semantic recall (above), never duplicate turns.
-            messages.extend(m for m in session.messages if m.role is not Role.SYSTEM)
+            messages.extend(
+                m.model_copy(deep=True) for m in session.messages if m.role is not Role.SYSTEM
+            )
         elif self.memory is not None:
             for entry in self.memory.get_recent_context(self.history_k):
                 if entry.get("role") in ("user", "assistant") and entry.get("content"):
                     messages.append(Message(role=Role(entry["role"]), content=entry["content"]))
         if extra_messages:
-            messages.extend(extra_messages)
+            messages.extend(m.model_copy(deep=True) for m in extra_messages)
         messages.append(Message.user(prompt))
         return messages
 

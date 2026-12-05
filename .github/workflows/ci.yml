@@ -8,12 +8,16 @@ on:
 
 jobs:
   test:
-    name: test (py${{ matrix.python-version }})
+    name: test (py${{ matrix.python-version }}, pydantic ${{ matrix.pydantic-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
+        pydantic-version: ["latest"]
+        include:
+          - python-version: "3.10"
+            pydantic-version: "2.7.0"
     steps:
       - uses: actions/checkout@v4
 
@@ -26,10 +30,56 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip
-          pip install -e '.[dev]'
+          if [ "${{ matrix.pydantic-version }}" = "latest" ]; then
+            pip install -e '.[dev,server]'
+          else
+            pip install -e '.[dev,server]' 'pydantic==${{ matrix.pydantic-version }}'
+          fi
 
       - name: Lint (ruff)
         run: ruff check .
 
       - name: Test (pytest)
         run: pytest
+
+      - name: Exercise offline workflows and evaluation
+        run: |
+          python examples/durable_workflow.py
+          python examples/async_evaluation.py
+          aetheragents workflow --workflow-file examples/workflow_cli.py --dry-run
+          aetheragents workflow "Plan a release" --workflow-file examples/workflow_cli.py --json
+
+  package:
+    name: Build wheel and test core and Studio
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Build distributions
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check dist/*
+      - name: Verify a core-only install outside the source tree
+        run: |
+          python -m venv /tmp/aether-core
+          /tmp/aether-core/bin/pip install dist/*.whl
+          cd /tmp
+          /tmp/aether-core/bin/python -c 'from aetheragents import Agent, MockProvider, WorkflowGraph; graph = WorkflowGraph([Agent("a", MockProvider(["ok"]))], [{"id": "a", "agent": "a"}]); assert graph.run("go").outputs == {"a": "ok"}'
+
+      - name: Install Studio from the built wheel and prepare Chromium
+        run: |
+          wheels=(dist/*.whl)
+          /tmp/aether-core/bin/pip install "${wheels[0]}[server]" playwright
+          /tmp/aether-core/bin/python -m playwright install --with-deps chromium
+      - name: Run Studio in a desktop and mobile browser
+        working-directory: ${{ runner.temp }}
+        run: |
+          /tmp/aether-core/bin/python -m aetheragents.studio --port 8765 &
+          studio_pid=$!
+          trap 'kill "$studio_pid"' EXIT
+          curl --silent --show-error --fail --retry-connrefused --retry 12 --retry-delay 1 \
+            http://127.0.0.1:8765/studio/ --output /dev/null
+          /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_studio.py" http://127.0.0.1:8765/studio/

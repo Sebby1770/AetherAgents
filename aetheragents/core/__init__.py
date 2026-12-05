@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .agent import Agent, AgentEvent, AgentResult, Step
+from .agent import Agent, AgentEvent, AgentResult, CompletionUsage, Step
 from .blackboard import Blackboard, BlackboardError
 from .diff import diff_results
 from .errors import (
@@ -34,11 +34,13 @@ from .session import Session
 from .structured import extract_json, parse_structured, schema_instruction
 from .tool_cache import ToolCache
 from .tools import Tool, ToolRegistry, ToolResult, make_tool, tool
+from .workflow import GraphEvent, GraphResult, NodeResult, WorkflowGraph, WorkflowNode
 
 __all__ = [
     "Agent",
     "AgentEvent",
     "AgentResult",
+    "CompletionUsage",
     "Step",
     "Orchestrator",
     "HandoffResult",
@@ -46,6 +48,11 @@ __all__ = [
     "ConsensusResult",
     "WorkflowResult",
     "WorkflowStep",
+    "WorkflowGraph",
+    "WorkflowNode",
+    "GraphResult",
+    "GraphEvent",
+    "NodeResult",
     "keyword_router",
     "Blackboard",
     "BlackboardError",

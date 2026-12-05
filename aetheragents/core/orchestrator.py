@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -157,13 +159,22 @@ class Orchestrator:
         return results
 
     async def parallel(
-        self, prompt: str, names: list[str] | None = None
+        self,
+        prompt: str,
+        names: list[str] | None = None,
+        *,
+        max_concurrency: int | None = None,
     ) -> dict[str, AgentResult]:
-        """Run the same prompt across several agents concurrently."""
+        """Run the same prompt across several agents concurrently.
+
+        ``max_concurrency`` limits simultaneous agent runs; ``None`` runs all
+        agents at once. A failed or cancelled run cancels and awaits its peers.
+        Results retain the requested agent order.
+        """
         agents = self._resolve(names)
         if not agents:
             raise OrchestrationError("No agents to run.")
-        results = await asyncio.gather(*(a.arun(prompt) for a in agents))
+        results = await _run_agents(agents, prompt, max_concurrency)
         return {a.name: r for a, r in zip(agents, results, strict=False)}
 
     async def route(self, prompt: str, *, selector: Selector) -> AgentResult:
@@ -258,20 +269,27 @@ class Orchestrator:
         reducer_name: str,
         *,
         reducer_prompt: str | None = None,
+        max_concurrency: int | None = None,
     ) -> dict[str, Any]:
         """Parallel workers then a reducer that sees all worker outputs.
 
         Each worker receives ``prompt``. Their outputs are concatenated and
         passed to the reducer (along with the original prompt). Returns a dict
         with ``workers`` (name -> result), ``reducer`` (AgentResult), and
-        ``output`` (the reducer's text).
+        ``output`` (the reducer's text). ``max_concurrency`` limits worker runs.
+        A failed worker cancels its peers and the reducer is not called.
         """
         if not worker_names:
             raise OrchestrationError("map_reduce requires at least one worker.")
         workers = self._resolve(worker_names)
         reducer = self._resolve_one(reducer_name)
+        if reducer_prompt is not None:
+            try:
+                reducer_prompt.format(prompt=prompt, outputs="", workers="")
+            except (KeyError, IndexError, ValueError, AttributeError, TypeError) as exc:
+                raise OrchestrationError(f"Invalid reducer_prompt: {exc}") from exc
 
-        worker_results_list = await asyncio.gather(*(w.arun(prompt) for w in workers))
+        worker_results_list = await _run_agents(workers, prompt, max_concurrency)
         workers_map: dict[str, AgentResult] = {
             w.name: r for w, r in zip(workers, worker_results_list, strict=False)
         }
@@ -382,6 +400,7 @@ class Orchestrator:
         *,
         judge: str | Agent | None = None,
         min_agreement: float = 0.0,
+        max_concurrency: int | None = None,
     ) -> ConsensusResult:
         """Run agents on the same prompt and pick a winning answer.
 
@@ -392,18 +411,20 @@ class Orchestrator:
 
         ``min_agreement`` does not change the winner. ``quorum`` is true when
         the share of agents matching that winner is at least the threshold.
+        ``max_concurrency`` limits simultaneous voters. A failed voter cancels
+        its peers, and no judge is called.
         """
         if not 0.0 <= min_agreement <= 1.0:
             raise OrchestrationError("min_agreement must be between 0 and 1")
         agents = self._resolve(names)
         if not agents:
             raise OrchestrationError("No agents to run.")
-        results = await asyncio.gather(*(agent.arun(prompt) for agent in agents))
+        judge_agent = self._coerce_agent(judge, "judge") if judge is not None else None
+        results = await _run_agents(agents, prompt, max_concurrency)
         by_name = {agent.name: result for agent, result in zip(agents, results, strict=False)}
         winner = _majority_winner(agents, by_name)
         judged = False
-        if judge is not None:
-            judge_agent = self._coerce_agent(judge, "judge")
+        if judge_agent is not None:
             verdict = await judge_agent.arun(_judge_prompt(prompt, agents, by_name))
             picked = _parse_pick(verdict.output, [agent.name for agent in agents])
             if picked is not None:
@@ -446,23 +467,42 @@ class Orchestrator:
         """
         if not steps:
             raise OrchestrationError("workflow requires at least one step")
-        if max_cost_usd is not None and max_cost_usd < 0:
-            raise OrchestrationError("max_cost_usd must be >= 0")
+        if max_cost_usd is not None and (
+            not math.isfinite(max_cost_usd) or max_cost_usd < 0
+        ):
+            raise OrchestrationError("max_cost_usd must be finite and >= 0")
         parsed = [_as_step(step) for step in steps]
+        # Resolve the whole plan before any model/tool side effects. Validate
+        # keys on an empty board so the caller's board is never mutated here.
+        key_validator = Blackboard()
+        resolved = [self._resolve_one(step.agent) for step in parsed]
+        for step in parsed:
+            if step.equals is not None and step.when is None:
+                raise OrchestrationError("workflow equals requires when")
+            for field, key in (("save_as", step.save_as), ("when", step.when)):
+                if key is not None:
+                    try:
+                        key_validator.get(key)
+                    except BlackboardError as exc:
+                        message = (
+                            f"cannot save workflow key {key!r}: {exc}"
+                            if field == "save_as"
+                            else f"Invalid workflow condition key {key!r}: {exc}"
+                        )
+                        raise OrchestrationError(message) from exc
         current = prompt
         results: list[AgentResult] = []
         saved: dict[str, str] = {}
         skipped: list[str] = []
         stopped: str | None = None
         spent = 0.0
-        for step in parsed:
+        for step, agent in zip(parsed, resolved, strict=True):
             if step.when and not _when_matches(blackboard, step):
                 skipped.append(step.agent)
                 continue
             if max_cost_usd is not None and spent >= max_cost_usd:
                 stopped = "budget"
                 break
-            agent = self._resolve_one(step.agent)
             text = current if step.prompt is None else step.prompt
             text = _fill_prompt(text, blackboard)
             result = await agent.arun(text)
@@ -552,6 +592,54 @@ class Orchestrator:
         )
 
 
+async def _run_agents(
+    agents: list[Agent], prompt: str, max_concurrency: int | None
+) -> list[AgentResult]:
+    """Run a bounded worker pool, draining all tasks before returning or raising."""
+    names = [agent.name for agent in agents]
+    if len(set(names)) != len(names):
+        raise OrchestrationError("Concurrent agent names must be unique")
+    if max_concurrency is not None and (
+        isinstance(max_concurrency, bool)
+        or not isinstance(max_concurrency, int)
+        or max_concurrency < 1
+    ):
+        raise OrchestrationError("max_concurrency must be a positive integer or None")
+    work = iter(enumerate(agents))
+    results: dict[int, AgentResult] = {}
+    aborted = False
+
+    async def worker() -> None:
+        nonlocal aborted
+        while not aborted:
+            item = next(work, None)
+            if item is None:
+                return
+            index, agent = item
+            try:
+                results[index] = await agent.arun(prompt)
+            except BaseException:
+                # Set this before releasing control so queued work cannot start
+                # between a failure and the gather() cancellation handler.
+                aborted = True
+                raise
+
+    tasks = [
+        asyncio.create_task(worker())
+        for _ in range(min(max_concurrency or len(agents), len(agents)))
+    ]
+    try:
+        await asyncio.gather(*tasks)
+    except BaseException:
+        aborted = True
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+    return [results[index] for index in range(len(agents))]
+
+
 def _critic_prompt(original: str, worker_output: str) -> str:
     return (
         "You are a critic reviewing another agent's work.\n\n"
@@ -619,9 +707,14 @@ def _when_matches(blackboard: Blackboard | None, step: WorkflowStep) -> bool:
 def _fill_prompt(text: str, blackboard: Blackboard | None) -> str:
     if blackboard is None:
         return text
-    for key, value in blackboard.snapshot().items():
-        text = text.replace("{" + key + "}", _render_value(value))
-    return text
+    values = blackboard.snapshot()
+    # Expand placeholders in the template once. A value containing another
+    # placeholder is data and must not be recursively interpreted as a template.
+    return re.sub(
+        r"\{([A-Za-z0-9_.:-]{1,64})\}",
+        lambda match: _render_value(values[match[1]]) if match[1] in values else match[0],
+        text,
+    )
 
 
 def _majority_winner(agents: list[Agent], results: dict[str, AgentResult]) -> str:

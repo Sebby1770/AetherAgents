@@ -16,6 +16,8 @@ and diff-friendly.
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from .messages import Message, Role
@@ -40,10 +42,10 @@ class Session:
 
     # -- history ------------------------------------------------------------
     def append(self, message: Message) -> None:
-        self.messages.append(message)
+        self.messages.append(message.model_copy(deep=True))
 
     def extend(self, messages: list[Message]) -> None:
-        self.messages.extend(messages)
+        self.messages.extend(message.model_copy(deep=True) for message in messages)
 
     def clear(self) -> None:
         self.messages.clear()
@@ -117,7 +119,11 @@ class Session:
 
     # -- persistence ----------------------------------------------------------
     def save(self, path: str | Path | None = None) -> Path:
-        """Write the session to ``path`` (or the configured path) as JSON."""
+        """Atomically replace ``path`` (or the configured path) with session JSON.
+
+        Serialization or write failures leave the previous saved session intact.
+        A temporary file in the same directory keeps replacement atomic.
+        """
         target = Path(path) if path else self.path
         if target is None:
             raise ValueError("Session has no path; pass one to save() or the constructor.")
@@ -126,7 +132,21 @@ class Session:
             "id": self.id,
             "messages": [m.model_dump(mode="json", exclude_none=True) for m in self.messages],
         }
-        target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        serialized = json.dumps(payload, indent=2)
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=target.parent,
+                prefix=f".{target.name}.", suffix=".tmp", delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(serialized)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, target)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
         return target
 
     def maybe_autosave(self) -> None:

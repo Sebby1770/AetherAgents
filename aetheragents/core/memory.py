@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
+from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
 
@@ -44,10 +45,14 @@ class InMemoryVectorStore:
         self._vectors: list[Counter] = []
 
     def add(self, id: str, text: str, metadata: dict[str, Any] | None = None) -> None:
-        self._docs.append({"id": id, "document": text, "metadata": metadata or {}})
+        self._docs.append({"id": id, "document": text, "metadata": deepcopy(metadata or {})})
         self._vectors.append(Counter(_tokenize(text)))
 
     def query(self, text: str, k: int = 5) -> list[dict[str, Any]]:
+        if k < 0:
+            raise ValueError("k must be >= 0")
+        if k == 0:
+            return []
         q = Counter(_tokenize(text))
         if not q:
             return []
@@ -57,7 +62,7 @@ class InMemoryVectorStore:
             if score > 0:
                 scored.append({**doc, "score": score})
         scored.sort(key=lambda d: d["score"], reverse=True)
-        return scored[:k]
+        return deepcopy(scored[:k])
 
     def count(self) -> int:
         return len(self._docs)
@@ -92,7 +97,11 @@ class ChromaVectorStore:
         self._collection.add(documents=[text], metadatas=[metadata or {}], ids=[id])
 
     def query(self, text: str, k: int = 5) -> list[dict[str, Any]]:
-        res = self._collection.query(query_texts=[text], n_results=k)
+        if k < 0:
+            raise ValueError("k must be >= 0")
+        if k == 0 or self.count() == 0:
+            return []
+        res = self._collection.query(query_texts=[text], n_results=min(k, self.count()))
         out: list[dict[str, Any]] = []
         ids = (res.get("ids") or [[]])[0]
         docs = (res.get("documents") or [[]])[0]
@@ -124,10 +133,12 @@ class MemoryManager:
         window: int = 20,
         persist_every: int = 1,
     ) -> None:
+        if window < 0:
+            raise ValueError("window must be >= 0")
         self.agent_name = agent_name
         self.window = window
         self.persist_every = max(1, persist_every)
-        self.store: VectorStore = vector_store or InMemoryVectorStore()
+        self.store: VectorStore = vector_store if vector_store is not None else InMemoryVectorStore()
         self.short_term: list[dict[str, Any]] = []
         self._seq = 0
 
@@ -138,7 +149,11 @@ class MemoryManager:
             "timestamp": datetime.now(timezone.utc).isoformat(),
             **metadata,
         }
-        self.short_term.append(entry)
+        self.short_term.append(deepcopy(entry))
+        if self.window == 0:
+            self.short_term.clear()
+        elif len(self.short_term) > self.window:
+            del self.short_term[:-self.window]
         self._seq += 1
         if content and self._seq % self.persist_every == 0:
             self.store.add(
@@ -148,7 +163,9 @@ class MemoryManager:
             )
 
     def get_recent_context(self, k: int = 15) -> list[dict[str, Any]]:
-        return self.short_term[-k:]
+        if k < 0:
+            raise ValueError("k must be >= 0")
+        return deepcopy(self.short_term[-k:]) if k else []
 
     def search(self, query: str, n_results: int = 5) -> list[dict[str, Any]]:
         return self.store.query(query, k=n_results)

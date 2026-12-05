@@ -1,0 +1,4 @@
+include CHANGELOG.md
+recursive-include docs *.md *.png
+recursive-include examples *.py *.jsonl
+recursive-include aetheragents/studio_ui *
