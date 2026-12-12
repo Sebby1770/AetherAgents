@@ -301,3 +301,35 @@ def test_interrupted_run_with_redacted_dependency_requires_manual_review(tmp_pat
     tail, done = store.events(OWNER.workspace, run["id"], 1)
     assert done and len(tail) == 1
     assert json.loads(tail[0])["error"]["type"] == "reconcile"
+
+
+def test_shutdown_wins_when_dispatcher_wakes_in_same_loop_turn(tmp_path):
+    """A job completion may wake the scheduler just as the ASGI lifespan closes."""
+    from aetheragents.durable import RunWorker
+
+    async def exercise():
+        waiting = asyncio.Event()
+
+        class ObservedEvent(asyncio.Event):
+            async def wait(self):
+                waiting.set()
+                return await super().wait()
+
+        store = RunStore(StudioSettings(database=tmp_path / "shutdown.db"))
+        worker = RunWorker(store, {}, None, lambda: lambda: None)
+        worker.wakeup = ObservedEvent()
+        worker.scheduler = asyncio.create_task(worker._dispatch())
+        await asyncio.wait_for(waiting.wait(), timeout=3)
+        worker.wakeup.set()
+        shutdown = asyncio.create_task(worker.shutdown())
+        done, _ = await asyncio.wait({shutdown}, timeout=1)
+        try:
+            assert shutdown in done, "a simultaneous wakeup swallowed scheduler cancellation"
+            await shutdown
+            assert worker.scheduler.done()
+        finally:
+            if not shutdown.done():
+                shutdown.cancel()
+                await asyncio.gather(shutdown, return_exceptions=True)
+
+    asyncio.run(exercise())

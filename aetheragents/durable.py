@@ -252,8 +252,14 @@ class RunWorker:
                     task.add_done_callback(partial(self._finished, job["id"], release))
             except sqlite3.Error:
                 _logger.warning("Studio storage unavailable. Retrying queued work.")
-            with suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self.wakeup.wait(), timeout=_POLL)
+            # On Python 3.10, wait_for can swallow cancellation if its inner
+            # task completed in the same loop turn. Wait directly on the event
+            # so ASGI shutdown always reaches the scheduler.
+            timer = asyncio.get_running_loop().call_later(_POLL, self.wakeup.set)
+            try:
+                await self.wakeup.wait()
+            finally:
+                timer.cancel()
 
     def _finished(self, key: str, release: Callable[[], None], task: asyncio.Task[None]) -> None:
         if self.running.get(key) is task:

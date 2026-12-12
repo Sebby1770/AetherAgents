@@ -10,6 +10,7 @@ jobs:
   test:
     name: test (py${{ matrix.python-version }}, pydantic ${{ matrix.pydantic-version }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -19,10 +20,10 @@ jobs:
           - python-version: "3.10"
             pydantic-version: "2.7.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
@@ -40,7 +41,7 @@ jobs:
         run: ruff check .
 
       - name: Test (pytest)
-        run: pytest
+        run: pytest -o faulthandler_timeout=60
 
       - name: Exercise offline workflows and evaluation
         run: |
@@ -53,9 +54,10 @@ jobs:
   package:
     name: Build wheel and test core and Studio
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.10"
       - name: Build distributions
