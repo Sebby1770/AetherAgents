@@ -203,7 +203,9 @@ class WorkflowGraph:
         payload = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    def _initial_state(self, prompt: str, checkpoint: Path | None, resume: bool) -> GraphResult:
+    def _initial_state(
+        self, prompt: str, checkpoint: Path | GraphResult | None, resume: bool
+    ) -> GraphResult:
         state = GraphResult(
             fingerprint=self._fingerprint(prompt),
             prompt=prompt,
@@ -213,10 +215,13 @@ class WorkflowGraph:
             return state
         if checkpoint is None:
             raise OrchestrationError("resume=True requires a checkpoint path")
-        try:
-            previous = GraphResult.model_validate_json(checkpoint.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise OrchestrationError(f"Cannot load workflow checkpoint: {exc}") from exc
+        if isinstance(checkpoint, GraphResult):
+            previous = checkpoint.model_copy(deep=True)
+        else:
+            try:
+                previous = GraphResult.model_validate_json(checkpoint.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise OrchestrationError(f"Cannot load workflow checkpoint: {exc}") from exc
         if previous.fingerprint != state.fingerprint or previous.prompt != prompt:
             raise OrchestrationError("Checkpoint does not match this workflow and input")
         if set(previous.nodes) != set(state.nodes):
@@ -282,23 +287,31 @@ class WorkflowGraph:
         self,
         prompt: str,
         *,
-        checkpoint: str | Path | None = None,
+        checkpoint: str | Path | GraphResult | None = None,
         resume: bool = False,
     ) -> AsyncGenerator[GraphEvent, None]:
         """Execute the graph while yielding live lifecycle events.
 
-        Checkpoints are written before terminal node events are published.
+        File checkpoints are written before terminal node events are published.
+        With ``resume=True``, a ``GraphResult`` snapshot can also serve as the
+        initial checkpoint. The caller owns storage of subsequent events.
         Closing/cancelling the stream cancels and drains unfinished nodes and
         preserves completed results. Consumers stopping early should use
         ``contextlib.aclosing``. A graph instance runs one workflow at a time.
         """
-        target = Path(checkpoint) if checkpoint is not None else None
+        # A transactional consumer can resume from its own committed snapshot
+        # and persist new events without two independent checkpoint writers.
+        if isinstance(checkpoint, GraphResult) and not resume:
+            raise OrchestrationError("An in-memory checkpoint requires resume=True")
+        target = None if checkpoint is None or isinstance(checkpoint, GraphResult) else Path(checkpoint)
         if not self._running.acquire(blocking=False):
             raise OrchestrationError("This workflow graph is already running")
         state: GraphResult | None = None
         active: dict[asyncio.Task[NodeResult], WorkflowNode] = {}
         try:
-            state = self._initial_state(prompt, target, resume)
+            state = self._initial_state(
+                prompt, checkpoint if isinstance(checkpoint, GraphResult) else target, resume
+            )
             self._save(state, target)
             pending = {key for key, value in state.nodes.items() if value.status != "completed"}
             yield GraphEvent(type="started", result=state.model_copy(deep=True))

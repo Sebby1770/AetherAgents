@@ -12,18 +12,22 @@ can delegate to another - the basis for the multi-agent orchestration in
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import math
 import threading
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import aclosing, asynccontextmanager
+from copy import deepcopy
+from dataclasses import replace
 from html import escape
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
+from pydantic_core import to_jsonable_python
 
 from ..llm.base import LLMProvider, LLMResponse, Usage
 from ..telemetry import span
@@ -33,7 +37,6 @@ from .errors import (
     ProviderError,
     StructuredOutputError,
     ToolError,
-    ToolNotFoundError,
 )
 from .guardrails import Guardrail, apply_guardrails
 from .messages import Message, Role, ToolCall
@@ -42,7 +45,7 @@ from .structured import parse_structured, schema_instruction
 from .tools import Tool, ToolRegistry, ToolResult, make_tool
 
 StepCallback = Callable[["Step"], None]
-ToolApproval = Callable[[str, dict[str, Any]], bool]
+ToolApproval = Callable[[str, dict[str, Any]], bool | Awaitable[bool]]
 
 
 @asynccontextmanager
@@ -444,8 +447,8 @@ class Agent:
                     async with aclosing(
                         self._handle_tool_calls(resp.tool_calls, steps, messages)
                     ) as tool_events:
-                        async for event in tool_events:
-                            yield event
+                        async for tool_event in tool_events:
+                            yield tool_event
                     continue
 
                 if response_model is not None:
@@ -565,7 +568,7 @@ class Agent:
         tool_calls: list[ToolCall],
         steps: list[Step],
         messages: list[Message],
-    ) -> AsyncIterator[AgentEvent]:
+    ) -> AsyncGenerator[AgentEvent, None]:
         """Execute tool calls (serial or parallel) and yield step events."""
         # Always emit tool_call steps first (in order) so the trace is stable.
         for call in tool_calls:
@@ -603,76 +606,76 @@ class Agent:
             )
 
     async def _execute_tool(self, name: str, args: dict[str, Any]) -> ToolResult:
-        """Run a tool, honouring the optional human-approval hook."""
+        """Approve the validated payload once, then invoke that exact operation."""
+        timeout = self.tool_timeout_s
+        if self.tool_approval is None and timeout is None:
+            return await self.tools.execute(name, args)
+
+        # The registry can be edited while a human is deciding. Capture the
+        # callable and arguments now, including any validator-generated defaults.
+        tool = replace(self.tools.get(name))
+        try:
+            arguments = tool.validate_arguments(args)
+        except ToolError as exc:
+            return ToolResult(content=f"Error: {exc}", summary="Tool error", ok=False, error=str(exc))
+        except Exception as exc:
+            return ToolResult(
+                content=f"Error: {exc}", summary="Execution failed", ok=False, error=str(exc)
+            )
         if self.tool_approval is not None:
             try:
-                approved = self.tool_approval(name, args or {})
-            except Exception as exc:  # approval hook must never crash the loop
+                arguments = deepcopy(arguments)
+                proposal = to_jsonable_python(arguments)
+                snapshot = json.dumps(proposal, sort_keys=True, allow_nan=False)
+                approved = self.tool_approval(name, proposal)
+                if inspect.isawaitable(approved):
+                    approved = await approved
+                unchanged = json.dumps(proposal, sort_keys=True, allow_nan=False) == snapshot
+            except Exception:
                 return ToolResult(
-                    content=f"Error: tool approval failed: {exc}",
+                    content="Error: tool approval failed",
                     summary="Approval error",
                     ok=False,
-                    error=str(exc),
+                    error="approval_failed",
                 )
-            if not approved:
+            if approved is not True or not unchanged:
                 return ToolResult(
                     content="User denied tool execution",
                     summary="Denied",
                     ok=False,
                     error="denied",
                 )
-        timeout = self.tool_timeout_s
         if timeout is None:
-            return await self.tools.execute(name, args)
-        return await self._execute_tool_timed(name, args, timeout)
-
-    async def _execute_tool_timed(
-        self, name: str, args: dict[str, Any], timeout: float
-    ) -> ToolResult:
-        """Run a tool with a timeout. Timed-out calls return an error result."""
-        timed_out = _timeout_tool_result(name, timeout)
-        try:
-            tool = self.tools.get(name)
-        except Exception:
-            return await self.tools.execute(name, args)
-
+            return await self.tools._invoke(tool, arguments)
         if tool.is_async:
             try:
-                return await asyncio.wait_for(
-                    self.tools.execute(name, args), timeout=timeout
-                )
+                return await asyncio.wait_for(self.tools._invoke(tool, arguments), timeout=timeout)
             except asyncio.TimeoutError:
-                return timed_out
+                return _timeout_tool_result(name, timeout)
 
-        # Sync tools can block the loop; run them off-thread and time the wait.
-        # The worker is not killed on timeout — we just return an error result.
-        return await asyncio.to_thread(
-            self._invoke_sync_tool_timed, name, args, timeout
-        )
+        # A synchronous callable may continue in its thread after the deadline.
+        return await asyncio.to_thread(self._invoke_sync_tool_timed, tool, arguments, timeout)
 
     def _invoke_sync_tool_timed(
-        self, name: str, args: dict[str, Any], timeout: float
+        self, tool: Tool, arguments: dict[str, Any], timeout: float
     ) -> ToolResult:
         box: list[ToolResult] = []
 
         def target() -> None:
-            box.append(self._invoke_sync_tool(name, args))
+            box.append(self._invoke_sync_tool(tool, arguments))
 
         worker = threading.Thread(target=target, daemon=True)
         worker.start()
         worker.join(timeout)
         if worker.is_alive() or not box:
-            return _timeout_tool_result(name, timeout)
+            return _timeout_tool_result(tool.name, timeout)
         return box[0]
 
-    def _invoke_sync_tool(self, name: str, args: dict[str, Any]) -> ToolResult:
+    @staticmethod
+    def _invoke_sync_tool(tool: Tool, arguments: dict[str, Any]) -> ToolResult:
         """Execute a sync tool without touching the agent event loop."""
         try:
-            tool = self.tools.get(name)
-        except ToolNotFoundError:
-            raise
-        try:
-            result = tool.func(**tool.validate_arguments(args or {}))
+            result = tool.func(**arguments)
         except ToolError as exc:
             return ToolResult(
                 content=f"Error: {exc}", summary="Tool error", ok=False, error=str(exc)

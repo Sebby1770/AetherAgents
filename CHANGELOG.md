@@ -9,11 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **AetherAgents Studio** runs three offline workflow templates or a trusted
-  Python workflow factory in a bundled web interface with a live dependency
-  graph, node inspection, cancellation and browser-local run history. Launch
-  with `python -m aetheragents.studio` or set `studio=True` on an existing
-  HTTP app to share authentication and run limits.
+- **AetherAgents Studio** includes a release review desk, evidence and policy
+  inspection, version comparison, a reviewer inbox and workspace operations.
+  Four synthetic cases and three workflow templates run offline.
+- **Durable runs** persist checkpoints and ordered events with SQLite. Workers
+  recover compatible jobs after a restart. Browsers can reconnect or cancel,
+  inspect the execution timeline and download results.
+- **Workspace controls** include scoped identities, optional OIDC access tokens,
+  separate operator and approver roles, retention, budgets and audit events.
+- **Sandbox approvals** bind an exact payload to a version and reviewer.
+  Receipt recovery uses an independent local ticket store. Tool approval hooks
+  now receive validated arguments with defaults, await async decisions and
+  require an explicit unmodified approval.
+- **Release evaluation** includes read-only GitHub and telemetry inputs, shadow
+  decisions, replayable case exports, optional bounded model explanations,
+  a blinded four-arm scorer and a reproducible HTTP load check.
+
 - **Workflow event streams**: `WorkflowGraph.astream` emits detached lifecycle
   snapshots and saves checkpoints before terminal node events. Closing the stream
   cancels and drains unfinished tasks; concurrent use of one graph is rejected.

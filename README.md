@@ -25,28 +25,36 @@ print(agent.run("What is 2 + 2?").output)   # -> It's 4.
 
 ## Try AetherAgents Studio
 
-Run a four-agent workflow and watch two specialists work in parallel before the
-editor combines their outputs. Studio includes a research brief, release plan,
-and incident review. Each uses the local `MockProvider` and runs without model
-credentials or an external service.
+Would you widen a 5% checkout rollout if every required check passed?
+Studio opens with a synthetic release where the overall error rate moves just
+0.019 percentage points. For mobile wallets, the rate jumps from 0.50% to
+2.40%. Inspect the counts, challenge the explanation, and compare a new window.
+The release owner keeps the decision.
 
-From the root of this checkout, in a Python 3.10+ virtual environment, run
+From this checkout, in a Python 3.10+ virtual environment, run
 
 ```bash
 python -m pip install -e '.[server]'
 python -m aetheragents.studio
 ```
 
-Open [Studio on localhost](http://127.0.0.1:8000/studio/), choose a workflow,
-and select **Run workflow**. Edit the task and select **Start run**. Select a
-node to inspect its output or open **Run history** to revisit the whole run.
+Open [Studio on localhost](http://127.0.0.1:8000/studio/). The four built-in
+cases and three workflow templates run offline without provider credentials.
 
-![AetherAgents Studio workflow overview with an interactive graph, run metrics and recent runs](docs/images/studio.png)
+![Studio showing a 5% rollout hold, mobile-wallet error rates, and the evidence for the decision](docs/images/studio.png)
 
-To open your own graph, pass a trusted factory file with
-`--workflow-file examples/workflow_cli.py`. For hosting options, authenticated
-access and the streaming API, see the
-[Studio operations guide](docs/operations.md#aetheragents-studio).
+- **Release review** shows the policy, exact counts, source window and deadline.
+  Start a review, request a sandbox issue, then recover its receipt from another
+  browser. Compare versions to see which work was reused.
+- **Evaluations** replays four labeled cases. Compare scripted reviewers on
+  identical evidence or score blinded observations from your own study.
+- **Workflows** runs a four-agent graph with two parallel specialists. Close the
+  tab and reconnect to the same run, inspect events, cancel work or export results.
+  Pass `--workflow-file examples/workflow_cli.py` for a trusted local graph.
+
+Read the [six-minute walkthrough and workspace setup](docs/release-studio.md),
+[durable run API](docs/durable-runs.md), [evaluation and data source guide](docs/release-evaluation.md)
+and [HTTP load check](docs/studio-benchmark.md).
 
 ---
 
@@ -549,7 +557,8 @@ python examples/async_evaluation.py
 
 - Pluggable embedding backends for `MemoryManager`
 - OpenTelemetry span coverage for tools and providers
-- Richer CLI (session resume, team run)
+- Multi-host run storage and worker isolation
+- Pilot validation with independently labeled release cases
 
 See [CHANGELOG.md](CHANGELOG.md) for release history.
 

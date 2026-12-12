@@ -238,15 +238,25 @@ class ToolRegistry:
 
     async def execute(self, name: str, args: dict[str, Any]) -> ToolResult:
         """Execute a tool by name, capturing errors into the result."""
-        if name not in self._tools:
-            raise ToolNotFoundError(name)
-        t = self._tools[name]
+        tool = self.get(name)
         try:
-            arguments = t.validate_arguments(args)
-            if t.is_async:
-                result = t.func(**arguments)
+            arguments = tool.validate_arguments(args)
+        except ToolError as exc:
+            return ToolResult(content=f"Error: {exc}", summary="Tool error", ok=False, error=str(exc))
+        except Exception as exc:
+            return ToolResult(
+                content=f"Error: {exc}", summary="Execution failed", ok=False, error=str(exc)
+            )
+        return await self._invoke(tool, arguments)
+
+    @staticmethod
+    async def _invoke(tool: Tool, arguments: dict[str, Any]) -> ToolResult:
+        """Invoke the same callable and typed arguments that passed validation."""
+        try:
+            if tool.is_async:
+                result = tool.func(**arguments)
             else:
-                result = await asyncio.to_thread(t.func, **arguments)
+                result = await asyncio.to_thread(tool.func, **arguments)
             if inspect.isawaitable(result):
                 result = await result
         except ToolError as exc:

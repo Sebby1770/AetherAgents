@@ -6,13 +6,17 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 import threading
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .workspace import StudioSettings
 from weakref import WeakSet
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -179,6 +183,7 @@ def _local_workflow(
     entry = {
         "id": f"local-{identity}",
         "source": "local",
+        "revision": hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else "unknown",
         "name": path.stem.replace("_", " ").replace("-", " ").capitalize() or factory,
         "description": f"Local workflow from {factory}() in {path.name}.",
         "prompt": "",
@@ -246,36 +251,62 @@ class StudioRunRequest(BaseModel):
 
 def _mount_studio(
     app: Any,
-    dependencies: list[Any],
+    host_auth: Callable,
     reserve: Callable[[], Callable[[], None]],
     timeout_s: float | None,
     workflow_file: str | Path | None,
     factory: str,
+    settings: StudioSettings | None,
 ) -> None:
-    from fastapi import HTTPException
+    from fastapi import Depends, HTTPException
     from fastapi.responses import StreamingResponse
     from fastapi.staticfiles import StaticFiles
     from starlette.concurrency import run_in_threadpool
 
+    from .durable import mount_runs
+    from .release_api import mount_reviews
+    from .workspace import StudioSettings, authorizer
+
+    settings = settings or StudioSettings()
+    authorize = authorizer(settings, host_auth)
+    viewer = Depends(authorize("viewer"))
+    operator = Depends(authorize("operator"))
     entries = []
     if workflow_file is not None:
         entries.append(_local_workflow(workflow_file, factory))
     entries.extend((_catalog_entry(t), partial(_build_graph, t)) for t in _TEMPLATES)
     workflows = {entry["id"]: (entry, build) for entry, build in entries}
 
-    @app.get("/studio/api/workflows", dependencies=dependencies)
-    async def catalog() -> dict[str, Any]:
-        return {"workflows": [entry for entry, _ in entries]}
+    mount_runs(app, workflows, settings, authorize, timeout_s, reserve)
+    mount_reviews(app, settings, authorize, timeout_s, reserve)
+
+    @app.get("/studio/api/workflows")
+    async def catalog(person: Any = viewer) -> dict[str, Any]:
+        return {
+            "workflows": [
+                entry
+                for entry, _ in entries
+                if settings.workflow_allowed(person.workspace, entry["id"])
+            ],
+            "identity": person.model_dump(),
+            "shared": settings.shared,
+            "durable": True,
+        }
 
     @app.post(
         "/studio/api/workflows/{workflow_id}/run",
-        dependencies=dependencies,
         response_class=StreamingResponse,
         responses={200: {"content": {"application/x-ndjson": {"schema": {"type": "string"}}}}},
     )
-    async def run(workflow_id: str, body: StudioRunRequest) -> Any:
-        if workflow_id not in workflows:
+    async def run(workflow_id: str, body: StudioRunRequest, person: Any = operator) -> Any:
+        if workflow_id not in workflows or not settings.workflow_allowed(
+            person.workspace, workflow_id
+        ):
             raise HTTPException(status_code=404, detail="Unknown Studio workflow.")
+        if settings.shared or settings.max_cost_usd is not None or settings.max_tokens is not None:
+            raise HTTPException(403, "Use the workspace run API for scoped or budgeted runs.")
+        if not settings.can_run(person.workspace):
+            raise HTTPException(409, "An administrator has paused new runs.")
         entry, build = workflows[workflow_id]
         deadline = None if timeout_s is None else asyncio.get_running_loop().time() + timeout_s
         release = reserve()
@@ -337,7 +368,10 @@ def _mount_studio(
 
 
 def create_studio_app(
-    workflow_file: str | Path | None = None, *, factory: str = "build_workflow"
+    workflow_file: str | Path | None = None,
+    *,
+    factory: str = "build_workflow",
+    settings: StudioSettings | None = None,
 ) -> Any:
     """Serve the offline demos and optionally a trusted local Python workflow."""
     from fastapi.responses import RedirectResponse
@@ -349,6 +383,7 @@ def create_studio_app(
         request_timeout_s=30,
         studio_workflow_file=workflow_file,
         studio_factory=factory,
+        studio_settings=settings,
     )
 
     @app.get("/", include_in_schema=False)
@@ -370,6 +405,33 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--workflow-file", help="Trusted Python file containing a WorkflowGraph factory"
     )
     parser.add_argument("--factory", help="Workflow factory name (default: build_workflow)")
+    parser.add_argument("--database", type=Path, help="SQLite file for runs and release reviews")
+    parser.add_argument(
+        "--identities", type=Path, help="Server-side JSON file mapping bearer keys to identities"
+    )
+    parser.add_argument(
+        "--workspace",
+        default="local",
+        help="Workspace allowed to use trusted files and release integrations",
+    )
+    parser.add_argument("--evidence-file", type=Path, help="Recorded release evidence JSON")
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Enable the configured read-only GitHub and telemetry sources",
+    )
+    parser.add_argument("--pilot-cases", type=Path, help="Frozen evaluation case labels in JSONL")
+    parser.add_argument(
+        "--pilot-observations", type=Path, help="Blinded pilot observations in JSONL"
+    )
+    parser.add_argument(
+        "--shadow",
+        action="store_true",
+        help="Record a manual verdict before revealing a non-demo review",
+    )
+    parser.add_argument("--retention-days", type=int, default=30)
+    parser.add_argument("--max-tokens", type=int)
+    parser.add_argument("--max-cost-usd", type=float)
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -384,7 +446,38 @@ def main(argv: Sequence[str] | None = None) -> int:
             "Studio requires the server extra. Install with pip install 'aetheragents[server]'.\n",
         )
     try:
-        app = create_studio_app(args.workflow_file, factory=args.factory or "build_workflow")
+        from .workspace import StudioSettings
+
+        if args.host not in ("127.0.0.1", "localhost", "::1") and not args.identities:
+            parser.error("Use --identities when listening outside loopback.")
+        live = None
+        if args.live:
+            from .release_sources import LiveSource
+
+            live = LiveSource.from_env()
+            if live is None or os.getenv("AETHER_RELEASE_WORKSPACE") != args.workspace:
+                parser.error(
+                    "Configure live sources and set AETHER_RELEASE_WORKSPACE to --workspace."
+                )
+        default_db = "team.sqlite3" if args.identities else "studio.sqlite3"
+        settings = StudioSettings(
+            database=args.database
+            or Path.home() / ".local" / "share" / "aetheragents" / default_db,
+            identity_file=args.identities,
+            source_workspace=args.workspace,
+            workflow_workspace=args.workspace,
+            live_source=live,
+            pilot_cases=args.pilot_cases,
+            pilot_observations=args.pilot_observations,
+            recorded_file=args.evidence_file,
+            retention_days=args.retention_days,
+            max_cost_usd=args.max_cost_usd,
+            max_tokens=args.max_tokens,
+            shadow=args.shadow,
+        )
+        app = create_studio_app(
+            args.workflow_file, factory=args.factory or "build_workflow", settings=settings
+        )
     except Exception as exc:
         parser.exit(2, f"Studio could not start: {exc}\n")
     host = f"[{args.host}]" if ":" in args.host else args.host

@@ -10,6 +10,8 @@
     <link rel="stylesheet" href="./assets/studio.css" />
     <link rel="stylesheet" href="./assets/topology.css" />
     <script defer src="./assets/topology.js"></script>
+    <link rel="stylesheet" href="./assets/review.css" />
+    <script defer src="./assets/review.js"></script>
     <script defer src="./assets/studio.js"></script>
   </head>
   <body>
@@ -88,9 +90,27 @@
         </div>
       </div>
       <div class="sidebar-nav">
-        <p class="group-label">Workspace</p>
+        <p class="group-label">Release desk</p>
+        <nav aria-label="Release desk">
+          <button data-view="review" class="nav-link active" aria-current="page">
+            <svg class="icon" aria-hidden="true"><use href="#i-pulse"></use></svg>Release review
+          </button>
+          <button data-view="inbox" class="nav-link">
+            <svg class="icon" aria-hidden="true"><use href="#i-stack"></use></svg>Review inbox<span
+              id="pending-count"
+              hidden
+            ></span>
+          </button>
+          <button data-view="evaluation" class="nav-link">
+            <svg class="icon" aria-hidden="true"><use href="#i-success"></use></svg>Evaluations
+          </button>
+          <button data-view="operations" class="nav-link">
+            <svg class="icon" aria-hidden="true"><use href="#i-chip"></use></svg>Operations
+          </button>
+        </nav>
+        <p class="group-label resources">Workspace</p>
         <nav aria-label="Workspace">
-          <button data-view="workflows" class="nav-link active" aria-current="page">
+          <button data-view="workflows" class="nav-link">
             <svg class="icon" aria-hidden="true"><use href="#i-workflows"></use></svg>Workflows
           </button>
           <button data-view="history" class="nav-link">
@@ -119,7 +139,10 @@
         <span class="terminal-icon"
           ><svg class="icon" aria-hidden="true"><use href="#i-terminal"></use></svg
         ></span>
-        <div><strong>Local workspace</strong><small data-workspace-source>Connecting</small></div>
+        <div>
+          <strong data-workspace-name>Local workspace</strong
+          ><small data-workspace-source>Connecting</small>
+        </div>
       </div>
     </aside>
     <div class="workspace">
@@ -136,7 +159,7 @@
           ><span class="crumb-icon"
             ><svg class="icon" aria-hidden="true"><use href="#i-workspace"></use></svg></span
           ><span>Workspace</span><span class="slash" aria-hidden="true">/</span
-          ><strong data-current-view>Workflows</strong>
+          ><strong data-current-view>Release review</strong>
         </div>
         <div class="runtime-pill">
           <span class="runtime-led"></span><span data-runtime-status>Connecting</span>
@@ -145,10 +168,11 @@
       <main id="main" tabindex="-1">
         <div class="intro">
           <div>
-            <h1 data-page-title>Workflow overview</h1>
-            <p data-page-description>Run multi-agent workflows and inspect their execution.</p>
+            <h1 data-page-title>Release review</h1>
+            <p data-page-description>Inspect the evidence before expanding a rollout.</p>
           </div>
-          <div class="intro-actions">
+          <div class="intro-actions" id="review-actions" hidden></div>
+          <div class="intro-actions" id="workflow-actions" hidden>
             <button class="button secondary" type="button" data-action="cancel-run" hidden>
               <svg class="icon" aria-hidden="true"><use href="#i-cancel"></use></svg>Cancel run</button
             ><button class="button primary" type="button" data-action="run">
@@ -158,7 +182,22 @@
         </div>
         <div id="studio-notice" role="status" hidden></div>
         <noscript>Enable JavaScript to use the workflow studio.</noscript>
-        <div data-panel="workflows">
+        <section data-panel="review" class="desk" aria-label="Release details" hidden></section>
+        <section data-panel="inbox" class="desk" aria-label="Decision queue" hidden></section>
+        <section
+          data-panel="evaluation"
+          class="desk"
+          aria-label="Evaluation results"
+          hidden
+        ></section>
+        <section
+          data-panel="operations"
+          class="desk"
+          aria-label="Workspace controls"
+          hidden
+        ></section>
+        <div data-panel="workflows" hidden>
+          <div id="run-connection" role="status" hidden></div>
           <section class="map-card" aria-labelledby="map-title">
             <header class="map-header">
               <div class="map-heading">
@@ -195,14 +234,14 @@
                 <h3>Recent runs</h3>
               </div>
               <strong data-metric="runs">0</strong
-              ><span class="metric-note">Latest 30 in this browser</span>
+              ><span class="metric-note">Latest 30 visible runs</span>
             </article>
             <article class="metric success">
               <div class="metric-head">
                 <span class="metric-icon"
                   ><svg class="icon" aria-hidden="true"><use href="#i-success"></use></svg
                 ></span>
-                <h3>Success rate</h3>
+                <h3>Completion rate</h3>
               </div>
               <strong data-metric="success">—</strong
               ><span class="metric-note">Across finished runs</span>
@@ -252,6 +291,7 @@
                   <option value="">All statuses</option>
                   <option value="completed">Completed</option>
                   <option value="running">Running</option>
+                  <option value="queued">Queued</option>
                   <option value="failed">Failed</option>
                   <option value="cancelled">Cancelled</option>
                 </select>
@@ -279,6 +319,21 @@
         </div>
       </main>
     </div>
+    <dialog id="review-dialog" aria-labelledby="review-dialog-title">
+      <div class="detail-head">
+        <h2 id="review-dialog-title"></h2>
+        <button
+          type="button"
+          aria-label="Close dialog"
+          class="icon-button"
+          data-action="close-dialog"
+        >
+          <svg class="icon" aria-hidden="true"><use href="#i-cross"></use></svg>
+        </button>
+      </div>
+      <div id="review-dialog-body"></div>
+      <p class="form-error" role="alert"></p>
+    </dialog>
     <dialog id="run-dialog" aria-labelledby="run-title">
       <form id="run-form">
         <div class="dialog-head">
@@ -335,8 +390,8 @@
         </div>
         <h2 id="auth-title">Connect to runtime</h2>
         <p class="dialog-sub" id="auth-hint">
-          This runtime requires an API key. Studio keeps it in memory until you leave or reload this
-          page.
+          Enter a runtime API key or signed access token. Studio keeps it in memory until you leave
+          or reload this page.
         </p>
         <label for="runtime-key">Runtime API key</label>
         <input

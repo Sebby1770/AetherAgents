@@ -9,11 +9,16 @@
   const savedLimit = 30;
   const promptLimit = 4000;
   const views = {
+    review: ["Release review", "Inspect the rollout evidence and record a decision."],
+    inbox: ["Review inbox", "Find pending approvals and revisit earlier releases."],
+    evaluation: ["Evaluations", "Compare verified policy outcomes with expected decisions."],
+    operations: ["Operations", "Manage workspace limits, access and incident controls."],
     workflows: ["Workflow overview", "Run multi-agent workflows and inspect their execution."],
     history: ["Run history", "Inspect recent workflow runs, agent outputs and timing."],
     agents: ["Agent directory", "Explore the agents and responsibilities in this workspace."],
   };
   const stateNames = {
+    queued: "Queued",
     pending: "Pending",
     running: "Running",
     completed: "Completed",
@@ -35,13 +40,17 @@
   let active = null;
   let lastRun = null;
   let ready = false;
+  let identity = null;
+  let shared = false;
   let loading = false;
   let bearerKey = "";
   let reconnectRun = null;
   let catalogRequest = null;
   let detail = null;
   let view = "workflows";
-  let runs = loadRuns();
+  let runs = [];
+  let submitting = false;
+  let historyRequest = 0;
 
   function make(tag, className, content) {
     const el = document.createElement(tag);
@@ -55,6 +64,8 @@
   }
 
   function loadRuns() {
+    // Pre-upgrade history is read only in an unprotected local workspace.
+    if (!ready || shared || bearerKey) return [];
     try {
       const parsed = JSON.parse(localStorage.getItem(storeKey) || "[]");
       if (!Array.isArray(parsed)) return [];
@@ -81,14 +92,72 @@
     }
   }
 
+  function fromServer(record) {
+    return { ...record, workflowId: record.workflow_id, durable: true };
+  }
+
+  function canOperate() {
+    return ready && ["admin", "operator"].includes(identity?.role);
+  }
+
+  function running(run) {
+    return run.status === "queued" || run.status === "running";
+  }
+
   function saveRun(run) {
-    // Merge recent entries from other tabs before replacing the bounded history.
-    const merged = new Map([...loadRuns(), ...runs, run].map((entry) => [entry.id, entry]));
-    runs = [...merged.values()].sort((a, b) => b.started - a.started).slice(0, savedLimit);
+    runs = [run, ...runs.filter((r) => r.id !== run.id)]
+      .sort((a, b) => b.started - a.started)
+      .slice(0, savedLimit);
+  }
+
+  function connection(message = "") {
+    const region = $("#run-connection");
+    if (region) {
+      region.textContent = message;
+      region.hidden = !message;
+    }
+  }
+
+  function detachRun() {
+    historyRequest++;
+    active?.controller.abort();
+    active = null;
+    lastRun = null;
+    runs = [];
+    submitting = false;
+    $("#run-submit").disabled = false;
+    $("#run-prompt").value = "";
+    $("#detail-content").replaceChildren();
+    connection();
+  }
+
+  async function restoreRuns(signal) {
+    const request = ++historyRequest;
+    const person = identity;
     try {
-      localStorage.setItem(storeKey, JSON.stringify(runs));
-    } catch {
-      notice("Run history is available in this tab only. Browser storage is unavailable.");
+      const response = await runtimeFetch("./api/runs", { signal, cache: "no-store" });
+      if (request !== historyRequest || person !== identity) return;
+      if (response.status === 401) {
+        askForKey();
+        return;
+      }
+      if (!response.ok) throw new Error(await responseError(response));
+      const data = await response.json();
+      if (request !== historyRequest || person !== identity || !ready) return;
+      const incoming = data.runs.map(fromServer);
+      runs = [...incoming, ...loadRuns()]
+        .filter((run) => run.id !== active?.run.id)
+        .sort((a, b) => b.started - a.started)
+        .slice(0, savedLimit);
+      const pending = runs.find(
+        (r) =>
+          running(r) && r.actor === person.user && workflows.some((w) => w.id === r.workflowId),
+      );
+      if (pending && !active && !submitting) attachRun(pending);
+      renderRuns();
+    } catch (error) {
+      if (request !== historyRequest || person !== identity || signal?.aborted) return;
+      connection("Run history is temporarily unavailable. Refresh to reconnect.");
     }
   }
 
@@ -144,25 +213,28 @@
   }
 
   function selectView(name, syncUrl = true) {
-    view = Object.hasOwn(views, name) ? name : "workflows";
+    const route = name.split("/")[0];
+    view = Object.hasOwn(views, route) ? route : "review";
+    const isDesk = ["review", "inbox", "evaluation", "operations"].includes(view);
+    $("#workflow-actions").hidden = isDesk;
+    $("#review-actions").hidden = !isDesk;
+    document.body.dataset.view = view;
     all("[data-panel]").forEach((el) => {
       el.hidden = el.dataset.panel !== view;
     });
-    all("[data-view]").forEach((el) => {
+    all("button[data-view]").forEach((el) => {
       const selected = el.dataset.view === view;
       el.classList.toggle("active", selected);
       el.classList.toggle("is-active", selected);
       if (selected) el.setAttribute("aria-current", "page");
       else el.removeAttribute("aria-current");
     });
-    setText(
-      "[data-current-view]",
-      { workflows: "Workflows", history: "Run history", agents: "Agent directory" }[view],
-    );
+    setText("[data-current-view]", view === "workflows" ? "Workflows" : views[view][0]);
     setText("[data-page-title]", views[view][0]);
     setText("[data-page-description]", views[view][1]);
     document.title = `${views[view][0]} · AetherAgents Studio`;
-    if (syncUrl && location.hash !== `#${view}`) history.pushState(null, "", `#${view}`);
+    if (syncUrl && location.hash !== "#" + name) history.pushState(null, "", "#" + name);
+    if (ready) window.ReviewDesk.show(view, name);
     const drawerWasOpen = document.body.classList.contains("nav-open");
     toggleNav(false);
     if (drawerWasOpen) $("#main").focus();
@@ -190,7 +262,7 @@
     setText("[data-workflow-name]", w?.name || "Workflow");
     setText(
       "[data-workspace-source]",
-      w ? (w.source === "demo" ? "Offline demo" : "Python factory") : "Runtime offline",
+      identity ? identity.user + " · " + identity.role : "Runtime offline",
     );
     renderProgress();
     renderStats();
@@ -209,9 +281,11 @@
       Object.entries(run?.nodes || {}).map(([id, n]) => [id, n.status]),
     );
     window.StudioTopology?.render(w || null, states);
-    for (const btn of all('[data-action="run"]')) btn.disabled = !ready || Boolean(active);
-    for (const btn of all('[data-action="cancel-run"]')) btn.hidden = !active;
-    if ($("#workflow-select")) $("#workflow-select").disabled = !ready || Boolean(active);
+    for (const btn of all('[data-action="run"]'))
+      btn.disabled = !canOperate() || submitting || Boolean(active);
+    for (const btn of all('[data-action="cancel-run"]')) btn.hidden = !active || !canOperate();
+    if ($("#workflow-select"))
+      $("#workflow-select").disabled = !ready || submitting || Boolean(active);
   }
 
   function renderStats() {
@@ -362,6 +436,18 @@
     const values = [stateNames[snapshot.status] || "Pending"];
     if (Number.isFinite(snapshot.duration)) values.push(elapsed(snapshot.duration));
     if (Number.isFinite(snapshot.tokens)) values.push(snapshot.tokens.toLocaleString() + " tokens");
+    if (Number.isFinite(snapshot.cost_usd)) {
+      values.push(
+        "$" +
+          snapshot.cost_usd.toLocaleString("en-US", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 7,
+          }),
+      );
+    } else if (snapshot.status === "completed" && Object.hasOwn(snapshot, "cost_usd")) {
+      values.push("Price unknown");
+    }
+    if (snapshot.attempt > 1) values.push("Attempt " + snapshot.attempt);
     return values.join(" · ");
   }
 
@@ -394,6 +480,50 @@
     showDetail(n.name, parts);
   }
 
+  function executionTimeline(run, workflow) {
+    const panel = make("details", "run-timeline");
+    panel.append(make("summary", "", "Execution timeline"));
+    const list = make("ol");
+    panel.append(list);
+    let controller;
+    panel.addEventListener("toggle", async () => {
+      if (!panel.open) {
+        controller?.abort();
+        return;
+      }
+      controller = new AbortController();
+      const person = identity;
+      const signal = controller.signal;
+      list.replaceChildren();
+      try {
+        const response = await runtimeFetch(`./api/runs/${run.id}/events`, {
+          signal,
+          cache: "no-store",
+        });
+        if (person !== identity || signal.aborted) return;
+        if (response.status === 401) {
+          askForKey();
+          return;
+        }
+        if (!response.ok) throw new Error(await responseError(response));
+        await readEvents(response, (event) => {
+          if (person !== identity || !panel.isConnected) return true;
+          const name = workflow?.nodes.find((n) => n.id === event.node_id)?.name || event.node_id;
+          const label = event.type.replace("node_", "").replaceAll("_", " ");
+          const time = new Date(event.at).toLocaleTimeString();
+          let text = `${time} · Attempt ${event.attempt} · ${name ? name + " " : ""}${label}`;
+          if (event.reused?.length) text += " · Reused " + event.reused.join(", ");
+          if (event.error?.message) text += " · " + event.error.message;
+          list.append(make("li", "", text));
+          return event.type === "result" || event.type === "error";
+        });
+      } catch (error) {
+        if (!signal.aborted) list.append(make("li", "", error.message));
+      }
+    });
+    return panel;
+  }
+
   function openRun(run) {
     detail = { type: "run", id: run.id };
     const w = workflows.find((item) => item.id === run.workflowId);
@@ -419,7 +549,22 @@
         stateNames[snapshot.status];
       parts.push(section(`${name} · ${executionLabel(snapshot)}`, text, Boolean(snapshot.output)));
     }
-    if (w && ready && !active) {
+    if (run.durable) {
+      parts.push(section("Run ID", run.id));
+      if (running(run) && w && active?.run.id !== run.id) {
+        const follow = make("button", "detail-action", "Follow run");
+        follow.type = "button";
+        follow.addEventListener("click", () => {
+          $("#detail-dialog").close();
+          selectView("workflows");
+          attachRun(run);
+        });
+        parts.push(follow);
+      } else if (!running(run)) {
+        parts.push(executionTimeline(run, w));
+      }
+    }
+    if (w && canOperate() && !active && !running(run)) {
       const button = make("button", "detail-action", run.sample ? "Run this example" : "Run again");
       button.type = "button";
       button.addEventListener("click", () => {
@@ -431,7 +576,7 @@
       });
       parts.push(button);
     }
-    if (!run.sample && run.status !== "running") {
+    if (!run.sample && !running(run)) {
       const download = make("button", "detail-action", "Download run JSON");
       download.type = "button";
       download.addEventListener("click", () => downloadRun(run));
@@ -442,7 +587,7 @@
 
   function openRunDialog(prompt) {
     const w = currentWorkflow();
-    if (!w || active || !ready) return;
+    if (!w || active || submitting || !canOperate()) return;
     $("#run-prompt").value = typeof prompt === "string" ? prompt : w.prompt;
     $("#run-prompt").setCustomValidity("");
     $("#run-dialog").showModal();
@@ -457,17 +602,33 @@
       outputTruncated: (node.result?.output || "").length > 12000,
       duration: node.result?.duration_s ?? null,
       tokens: node.result?.usage?.total_tokens ?? null,
+      cost_usd: node.result?.cost_usd ?? null,
     };
   }
 
   function applyEvent(run, event) {
     const w = currentWorkflow();
-    if (event.type === "error")
-      throw new Error(event.error?.message || "The runtime stopped the stream.");
-    if (event.type === "started" || event.type === "result") {
+    if (event.run_id !== run.id || event.seq !== run.seq + 1) {
+      throw new Error("Unexpected event sequence.");
+    }
+    run.attempt = event.attempt;
+    run.duration = Math.max(0, (event.at - run.started) / 1000);
+    if (event.type === "error") {
+      const cancelled = event.error?.type === "cancelled";
+      run.status = cancelled ? "cancelled" : "failed";
+      run.error = event.error?.message || "The runtime stopped the stream.";
+      for (const n of Object.values(run.nodes)) {
+        if (["pending", "running"].includes(n.status))
+          n.status = cancelled ? "cancelled" : "interrupted";
+      }
+    } else if (event.type === "started" || event.type === "result") {
       if (!event.result?.nodes || !w.nodes.every((n) => Object.hasOwn(event.result.nodes, n.id)))
         throw new Error("The runtime returned an incomplete workflow snapshot.");
-      for (const n of w.nodes) run.nodes[n.id] = nodeSummary(event.result.nodes[n.id]);
+      run.status = "running";
+      for (const n of w.nodes) {
+        const attempt = run.nodes[n.id]?.attempt;
+        run.nodes[n.id] = { ...nodeSummary(event.result.nodes[n.id]), attempt };
+      }
       if (event.type === "result") {
         run.status = Object.values(run.nodes).every((n) => n.status === "completed")
           ? "completed"
@@ -478,16 +639,18 @@
         throw new Error("Unknown workflow node in runtime stream.");
       if (event.type === "node_started") run.nodes[event.node_id].status = "running";
       else if (["node_completed", "node_failed", "node_blocked"].includes(event.type) && event.node)
-        run.nodes[event.node_id] = nodeSummary(event.node);
+        run.nodes[event.node_id] = { ...nodeSummary(event.node), attempt: event.attempt };
       else throw new Error("Unrecognized workflow event.");
     }
+    run.seq = event.seq;
     renderProgress();
+    if (event.type === "started") renderRuns();
     if ($("#detail-dialog")?.open && detail?.type === "node" && detail.workflowId === w.id) {
       const n = w.nodes.find((item) => item.id === detail.id);
       if (n) openNode(w, n);
     } else if ($("#detail-dialog")?.open && detail?.type === "run" && detail.id === run.id)
       openRun(run);
-    return event.type === "result";
+    return event.type === "result" || event.type === "error";
   }
 
   async function readEvents(response, onEvent) {
@@ -549,6 +712,9 @@
 
   function lockWorkspace(status) {
     ready = false;
+    detachRun();
+    window.ReviewDesk.lock();
+    identity = null;
     workflows = [];
     lastRun = null;
     $("#run-dialog").close();
@@ -571,65 +737,139 @@
     openAuthDialog();
   }
 
-  async function executeRun(prompt) {
-    const w = currentWorkflow();
-    if (!w || !ready || active) return;
-    const controller = new AbortController();
-    const run = {
-      id: crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      workflowId: w.id,
-      name: w.name,
-      prompt,
-      started: Date.now(),
-      duration: null,
-      status: "running",
-      nodes: Object.fromEntries(w.nodes.map((n) => [n.id, { status: "pending" }])),
-    };
-    active = { run, controller };
+  function attachRun(run) {
+    active?.controller.abort();
+    if (active) saveRun(active.run);
+    runs = runs.filter((r) => r.id !== run.id);
+    selectedId = run.workflowId;
     lastRun = run;
+    if (running(run)) {
+      active = { run, controller: new AbortController() };
+      followEvents(active);
+    } else {
+      active = null;
+      saveRun(run);
+    }
+    renderWorkflow();
+    renderRuns();
+  }
+
+  async function followEvents(subscription) {
+    const { run, controller } = subscription;
+    let retry = 0;
+    while (active === subscription && !controller.signal.aborted) {
+      try {
+        const response = await runtimeFetch(`./api/runs/${run.id}/events?after=${run.seq}`, {
+          signal: controller.signal,
+          cache: "no-store",
+        });
+        if (active !== subscription) return;
+        if (response.status === 401) {
+          askForKey();
+          return;
+        }
+        if ([403, 404].includes(response.status)) {
+          active = null;
+          lastRun = null;
+          connection("This run is no longer available.");
+          renderProgress();
+          renderRuns();
+          return;
+        }
+        if (!response.ok) throw new Error(await responseError(response));
+        connection();
+        await readEvents(response, (event) => {
+          if (active !== subscription) return true;
+          retry = 0;
+          return applyEvent(run, event);
+        });
+        if (active !== subscription) return;
+        active = null;
+        historyRequest++;
+        saveRun(run);
+        renderProgress();
+        renderRuns();
+        if (run.status === "failed") {
+          notice(run.error || "A workflow node failed. Open the run for details.");
+        }
+        if ($("#detail-dialog")?.open && detail?.type === "run" && detail.id === run.id)
+          openRun(run);
+        return;
+      } catch (error) {
+        if (controller.signal.aborted || active !== subscription) return;
+        connection(`Connection interrupted after event ${run.seq}. Reconnecting…`);
+        await new Promise((resolve) => setTimeout(resolve, Math.min(10000, 500 * 2 ** retry++)));
+      }
+    }
+  }
+
+  async function cancelRun() {
+    if (!active || !canOperate()) return;
+    const subscription = active;
+    try {
+      const response = await runtimeFetch(`./api/runs/${subscription.run.id}/cancel`, {
+        method: "POST",
+        signal: subscription.controller.signal,
+      });
+      if (active !== subscription) return;
+      if (response.status === 401) return askForKey();
+      if (!response.ok) throw new Error(await responseError(response));
+      const state = await response.json();
+      if (active !== subscription) return;
+      connection();
+      attachRun(fromServer(state));
+      if ($("#detail-dialog")?.open && detail?.id === state.id) openRun(lastRun);
+    } catch (error) {
+      if (active === subscription)
+        notice(error.message || "Cancellation could not be confirmed.", cancelRun);
+    }
+  }
+
+  async function executeRun(
+    prompt,
+    requestKey = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+  ) {
+    const w = currentWorkflow();
+    if (!w || !canOperate() || active || submitting) return;
+    const person = identity;
+    historyRequest++;
+    submitting = true;
+    $("#run-submit").disabled = true;
     $("#run-dialog").close();
     selectView("workflows");
     notice("");
     renderProgress();
-    renderRuns();
-    const began = performance.now();
     try {
-      const response = await runtimeFetch(`./api/workflows/${encodeURIComponent(w.id)}/run`, {
+      const response = await runtimeFetch("./api/runs", {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
-        body: JSON.stringify({ prompt }),
-        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workflow_id: w.id, prompt, request_key: requestKey }),
       });
+      if (person !== identity) return;
       if (response.status === 401) {
-        reconnectRun = { workflowId: w.id, prompt };
+        if (!shared) reconnectRun = { workflowId: w.id, prompt };
         askForKey();
         return;
       }
       if (!response.ok) throw new Error(await responseError(response));
-      await readEvents(response, (event) => applyEvent(run, event));
+      const state = await response.json();
+      if (person !== identity) return;
+      connection();
+      attachRun(fromServer(state));
     } catch (error) {
-      const cancelled = controller.signal.aborted;
-      run.status = cancelled ? "cancelled" : "failed";
-      run.error = cancelled
-        ? "Run cancelled by the user."
-        : error.message || "Unable to complete this run.";
-      for (const node of Object.values(run.nodes)) {
-        if (node.status === "running" || node.status === "pending")
-          node.status = cancelled ? "cancelled" : "interrupted";
-      }
-    } finally {
-      run.duration = (performance.now() - began) / 1000;
-      active = null;
-      if (!reconnectRun) saveRun(run);
-      renderProgress();
-      renderRuns();
-      if (run.status === "failed")
-        notice(run.error || "A workflow node failed. Open the run for details.", () => {
+      if (person === identity)
+        notice(error.message || "Run creation could not be confirmed.", () => {
+          if (identity !== person || active) return;
           selectedId = w.id;
           renderWorkflow();
-          openRunDialog(run.prompt);
+          executeRun(prompt, requestKey);
         });
-      if ($("#detail-dialog")?.open && detail?.type === "run" && detail.id === run.id) openRun(run);
+    } finally {
+      if (person === identity) {
+        submitting = false;
+        $("#run-submit").disabled = false;
+        renderProgress();
+      }
     }
   }
 
@@ -655,8 +895,26 @@
         throw new Error("No workflows are available.");
       workflows = data.workflows;
       if (!workflows.some((w) => w.id === selectedId)) selectedId = workflows[0].id;
+      identity = data.identity;
+      shared = data.shared;
       ready = true;
-      setText("[data-runtime-status]", "Local runtime");
+      await restoreRuns(catalogRequest.signal);
+      if (!ready) return;
+      setText(
+        "[data-workspace-name]",
+        identity.workspace === "local" ? "Local workspace" : identity.workspace,
+      );
+      window.ReviewDesk.connect({
+        identity,
+        shared,
+        runtimeFetch,
+        responseError,
+        askForKey,
+        selectView,
+        notice,
+      });
+      window.ReviewDesk.show(view, location.hash.slice(1));
+      setText("[data-runtime-status]", shared ? identity.role : "Local runtime");
       notice("");
       $("#auth-dialog").close();
     } catch (error) {
@@ -689,7 +947,7 @@
   }
 
   document.addEventListener("click", (event) => {
-    const nav = event.target.closest("[data-view]");
+    const nav = event.target.closest("button[data-view]");
     if (nav) {
       event.preventDefault();
       selectView(nav.dataset.view);
@@ -697,7 +955,7 @@
     }
     const action = event.target.closest("[data-action]")?.dataset.action;
     if (action === "run") openRunDialog();
-    if (action === "cancel-run") active?.controller.abort();
+    if (action === "cancel-run") cancelRun();
     if (action === "history") selectView("history");
     if (action === "refresh") loadWorkflows();
     if (action === "close-dialog") event.target.closest("dialog")?.close();
@@ -780,18 +1038,15 @@
     }
   });
   window.addEventListener("hashchange", () => selectView(location.hash.slice(1), false));
-  window.addEventListener("storage", (event) => {
-    if (event.key === storeKey) {
-      runs = loadRuns();
-      renderRuns();
-    }
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && ready && !loading && !submitting) restoreRuns();
   });
   window.addEventListener("pagehide", () => {
-    if (bearerKey) lockWorkspace("Key required");
+    if (bearerKey || shared) lockWorkspace("Key required");
     bearerKey = "";
     $("#runtime-key").value = "";
     catalogRequest?.abort();
-    active?.controller.abort();
+    detachRun();
   });
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) loadWorkflows();

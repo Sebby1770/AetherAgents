@@ -25,19 +25,23 @@ concurrent workflows and applies a 30-second deadline to each run.
 | Release plan | Pilot and rollout milestones, acceptance checks and rollback criteria |
 | Incident review | A timeline outline, comparison groups and questions for follow-up |
 
-Choose **Run workflow**, edit the prompt, then select **Start run**. Each template run
-uses a fresh graph and deterministic offline providers. After intake, both specialists
-can run in parallel. Select a node on the graph to inspect its dependencies,
-current state and output. The editor combines the specialist outputs when both
-finish. **Cancel run** closes the stream and the runtime cancels active tasks.
+Start with the [release review walkthrough](release-studio.md) for a synthetic
+checkout release, role-based approvals, shadow mode and receipt recovery.
+For the graph editor's inputs and outputs, choose **Workflows**, then **Run
+workflow**. Edit the prompt and select **Start run**. Each template uses a fresh
+graph with offline providers. After intake, both specialists can run in parallel.
+Select a node to inspect its dependencies, current state and output.
 
-**Run history** keeps up to 30 recent run summaries for this Studio path in
-the browser's local storage. A summary includes the task prompt and up to
-12,000 characters of output per node. Filter history by status, workflow name or
-task text. Open a finished run and select **Download run JSON** to save the
-summary and its per-node results. Clear the site's browser data to remove
-saved history. When storage is unavailable, the current tab keeps
-its history in memory. The standalone runtime keeps no server-side run history.
+**Run history** reads the server journal. Closing a tab detaches the viewer.
+**Cancel run** explicitly stops work. Filter history by status, workflow or task
+text. Open a run and select **Download run JSON** to save its results.
+An unauthenticated local session can also show legacy browser entries.
+
+The CLI stores local history in `~/.local/share/aetheragents/studio.sqlite3`,
+or `team.sqlite3` with `--identities`. Use `--database` to select the file and
+`--retention-days` to change the default 30-day retention. Embedded apps
+need a configured path for persistence across process restarts. See the
+[durable run guide](durable-runs.md) for API examples, retention and recovery.
 
 ### Open a workflow from the repository
 
@@ -89,10 +93,11 @@ to the catalog.
 
 ### Stream a workflow from the command line
 
-`GET /studio/api/workflows` returns the workflows, suggested prompts, nodes and
-dependencies. Send a nonblank prompt of up to 4,000 characters to a workflow's
-run endpoint. On the standalone server, the following command streams one JSON
-object per line as it arrives.
+The browser uses [server-managed runs](durable-runs.md#submit-reconnect-and-cancel).
+Use that API for team workspaces and when a cost or token cap is configured.
+For compatibility, a local runtime without those caps also supports the direct
+stream below. This stream ends with its connection and has no saved run ID.
+`GET /studio/api/workflows` lists available IDs, prompts and dependencies.
 
 ```bash
 curl -N -H 'Content-Type: application/json' \

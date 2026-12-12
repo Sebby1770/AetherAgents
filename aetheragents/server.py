@@ -14,7 +14,10 @@ import math
 import threading
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .workspace import StudioSettings
 
 from pydantic import BaseModel, Field
 
@@ -138,6 +141,7 @@ def create_app(
     studio: bool = False,
     studio_workflow_file: str | Path | None = None,
     studio_factory: str = "build_workflow",
+    studio_settings: StudioSettings | None = None,
 ) -> Any:
     """Build an agent HTTP API with optional authentication and execution limits.
 
@@ -318,8 +322,10 @@ def create_app(
 
         return _managed_response(gen(), "text/event-stream", release)
 
-    if studio or studio_workflow_file is not None:
+    if studio or studio_workflow_file is not None or studio_settings is not None:
+        if studio_settings and studio_settings.shared and agents and api_key is None:
+            raise ValueError("Configure a separate api_key for the host agent registry.")
         from .studio import _mount_studio
 
-        _mount_studio(app, dependencies, reserve, request_timeout_s, studio_workflow_file, studio_factory)
+        _mount_studio(app, authorize, reserve, request_timeout_s, studio_workflow_file, studio_factory, studio_settings)
     return app

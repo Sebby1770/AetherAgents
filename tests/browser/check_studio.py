@@ -11,6 +11,7 @@ def verify(page: Page, url: str) -> None:
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(url)
+    page.get_by_role("button", name="Workflows", exact=True).click()
     page.get_by_role("combobox", name="Select workflow").select_option("release-plan")
     planner = page.get_by_role("button", name=re.compile(r"^Planner,"))
     planner.click()
