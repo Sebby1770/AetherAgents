@@ -125,7 +125,7 @@ def test_concurrent_failure_increments_are_not_lost():
 
     assert breaker._consecutive_failures == n_threads * per_thread
     assert breaker.is_open is False
-    assert isinstance(breaker._lock, threading.Lock)
+    assert isinstance(breaker._lock, type(threading.Lock()))
 
 
 def test_record_failure_lock_serializes_open():

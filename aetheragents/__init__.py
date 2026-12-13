@@ -28,8 +28,11 @@ from .core import (
     BlackboardError,
     BudgetExceeded,
     CircuitOpenError,
+    CompletionUsage,
     ConfigError,
     ConsensusResult,
+    GraphEvent,
+    GraphResult,
     Guardrail,
     GuardrailError,
     HandoffResult,
@@ -37,6 +40,7 @@ from .core import (
     MaxStepsExceeded,
     MemoryManager,
     Message,
+    NodeResult,
     OrchestrationError,
     Orchestrator,
     ProviderError,
@@ -52,6 +56,8 @@ from .core import (
     ToolNotFoundError,
     ToolRegistry,
     ToolResult,
+    WorkflowGraph,
+    WorkflowNode,
     WorkflowResult,
     WorkflowStep,
     blocklist,
@@ -64,7 +70,7 @@ from .core import (
     tool,
 )
 from .costs import estimate_cost, register_model_cost
-from .eval import CaseResult, EvalCase, EvalReport, load_cases, run_cases
+from .eval import CaseResult, EvalCase, EvalReport, arun_cases, load_cases, run_cases
 from .llm import (
     AnthropicProvider,
     CircuitBreakerProvider,
@@ -81,7 +87,7 @@ from .llm import (
 from .telemetry import configure_tracing, span
 from .tools import builtin_tools, file_tools
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 
 __all__ = [
     "__version__",
@@ -92,6 +98,7 @@ __all__ = [
     "Agent",
     "AgentEvent",
     "AgentResult",
+    "CompletionUsage",
     "Step",
     "Orchestrator",
     "HandoffResult",
@@ -99,6 +106,11 @@ __all__ = [
     "ConsensusResult",
     "WorkflowResult",
     "WorkflowStep",
+    "WorkflowGraph",
+    "WorkflowNode",
+    "GraphResult",
+    "GraphEvent",
+    "NodeResult",
     "keyword_router",
     "Blackboard",
     "BlackboardError",
@@ -123,6 +135,7 @@ __all__ = [
     "register_model_cost",
     # eval
     "run_cases",
+    "arun_cases",
     "load_cases",
     "EvalCase",
     "EvalReport",

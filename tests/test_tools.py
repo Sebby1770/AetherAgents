@@ -23,7 +23,7 @@ def test_optional_union_not_required():
         return x
 
     params = build_parameters(f)
-    assert params["properties"]["x"]["type"] == "string"
+    assert params["properties"]["x"]["anyOf"] == [{"type": "string"}, {"type": "null"}]
     assert "required" not in params
 
 

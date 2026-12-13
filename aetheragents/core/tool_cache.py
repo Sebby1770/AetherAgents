@@ -72,6 +72,7 @@ class ToolCache:
             func=func,
             parameters=wrapped_tool.parameters,
             is_async=wrapped_tool.is_async,
+            _argument_model=wrapped_tool._argument_model,
         )
 
     def wrap_all(self, tools: list[Tool | Any]) -> list[Tool]:

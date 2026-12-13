@@ -66,7 +66,8 @@ class BudgetExceeded(AetherError):
     """Raised when an agent's estimated cost exceeds its ``max_cost_usd`` budget.
 
     Attributes:
-        spent: Estimated USD spent so far (0.0 when cost is unknown).
+        spent: Sum of known per-completion USD estimates so far. Unknown model
+            costs and provider attempts that return no usage are not included.
         budget: The configured budget cap in USD.
         agent: Name of the agent that hit the cap, if known.
     """

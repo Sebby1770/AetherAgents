@@ -5,20 +5,19 @@ self-healing::
 
     provider = RetryingProvider(LiteLLMProvider("gpt-4o"), max_retries=3)
 
-Only :meth:`complete` retries directly. :meth:`stream` intentionally uses the
-base-class fallback (which calls ``complete`` and therefore inherits retries) -
-resuming a partially-consumed native stream after a mid-stream failure would
-silently duplicate output.
+Native streaming is preserved. A failed stream is retried only before its
+first event; failures after any event propagate without duplicating output.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
 from typing import Any
 
 from ..core.errors import ProviderError
 from ..core.messages import Message
-from .base import LLMProvider, LLMResponse
+from .base import LLMProvider, LLMResponse, StreamEvent, _managed_stream
 
 
 class RetryingProvider(LLMProvider):
@@ -58,6 +57,44 @@ class RetryingProvider(LLMProvider):
                     messages, tools=tools, model=model, temperature=temperature, **kwargs
                 )
             except self.retry_on as exc:
+                last_exc = exc
+                if attempt == self.max_retries:
+                    break
+                self.retries_used += 1
+                delay = min(self.base_delay * (2**attempt), self.max_delay)
+                await asyncio.sleep(delay)
+        raise ProviderError(
+            f"{self.inner.name} failed after {self.max_retries + 1} attempts: {last_exc}"
+        ) from last_exc
+
+    async def stream(
+        self,
+        messages: list[Message],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[StreamEvent]:
+        """Retry only before output starts; never replay partial responses."""
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            emitted = False
+            try:
+                async with _managed_stream(self.inner.stream(
+                    messages, tools=tools, model=model, temperature=temperature, **kwargs
+                )) as stream:
+                    async for event in stream:
+                        if event.type == "done" and event.response is None:
+                            raise ProviderError("Provider stream ended without a response")
+                        emitted = True
+                        yield event
+                        if event.type == "done":
+                            return
+                    raise ProviderError("Provider stream ended without a done event")
+            except self.retry_on as exc:
+                if emitted:
+                    raise
                 last_exc = exc
                 if attempt == self.max_retries:
                     break
