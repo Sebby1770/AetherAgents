@@ -38,6 +38,7 @@ _TELEMETRY_FIELDS = {
     "other_control",
     "other_canary",
     "query_revision",
+    "series",
     "changes",
 }
 

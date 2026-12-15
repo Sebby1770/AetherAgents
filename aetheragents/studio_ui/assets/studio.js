@@ -710,9 +710,39 @@
     $("#runtime-key").focus();
   }
 
+  function searchEntries() {
+    const entries = Object.entries(views).map(([id, [title, hint]]) => ({
+      kind: "Page",
+      title,
+      hint,
+      keywords: id,
+      open: () => selectView(id),
+    }));
+    for (const w of workflows) {
+      for (const n of w.nodes)
+        entries.push({
+          kind: "Agent",
+          title: n.name,
+          hint: w.name + " · " + n.role,
+          keywords: n.description,
+          open: () => openNode(w, n),
+        });
+    }
+    for (const r of runs)
+      entries.push({
+        kind: "Run",
+        title: r.name,
+        hint: [r.status, new Date(r.started).toLocaleString(), r.prompt].join(" · "),
+        keywords: r.id,
+        open: () => openRun(r),
+      });
+    return entries;
+  }
+
   function lockWorkspace(status) {
     ready = false;
     detachRun();
+    window.WorkspaceSearch.lock();
     window.ReviewDesk.lock();
     identity = null;
     workflows = [];
@@ -913,6 +943,7 @@
         selectView,
         notice,
       });
+      window.WorkspaceSearch.connect({ entries: searchEntries, selectView });
       window.ReviewDesk.show(view, location.hash.slice(1));
       setText("[data-runtime-status]", shared ? identity.role : "Local runtime");
       notice("");

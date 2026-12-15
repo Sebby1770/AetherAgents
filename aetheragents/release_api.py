@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .approvals import ApprovalError, ApprovalStore
 from .release import FIXTURES, ReleaseEvidence, fixture, review
@@ -34,6 +34,7 @@ class ReviewRequest(Input):
     reason: str = Field(default="", max_length=400)
     manual_verdict: Verdict | None = None
     omit_changes: bool = False
+    replay: str | None = Field(default=None, max_length=131072)
 
 
 class Decision(Input):
@@ -121,7 +122,9 @@ class ReviewStore:
     def reserve_review(
         self, who: Identity, body: ReviewRequest, rid: str, ttl: float
     ) -> dict | None:
-        signature = hashlib.sha256(body.model_dump_json().encode()).hexdigest()
+        signature = hashlib.sha256(
+            body.model_dump_json(exclude={"replay"} if body.replay is None else set()).encode()
+        ).hexdigest()
         request_digest = hashlib.sha256(body.request_key.encode()).hexdigest()
         key = (who.workspace, who.user, request_digest)
         with self.settings.connect() as db:
@@ -208,7 +211,7 @@ def mount_reviews(
         return JSONResponse({"detail": str(exc)}, status_code=exc.status_code)
 
     def sources(workspace: str) -> dict[str, str]:
-        choices = dict(FIXTURES)
+        choices = {**FIXTURES, "replay": "Import JSON"}
         if workspace == settings.source_workspace:
             if settings.recorded_file:
                 choices["recorded"] = "Recorded snapshot"
@@ -219,7 +222,39 @@ def mount_reviews(
     async def compute(who: Identity, body: ReviewRequest, parent: dict | None) -> dict:
         began = time.monotonic()
         source = body.scenario
-        if source == "recorded" and settings.recorded_file:
+        source_kind = "fixture" if source in FIXTURES else source
+        if parent and parent["evidence"]["source"] != source_kind:
+            # Reject a source change before touching a file, connector or provider.
+            raise HTTPException(409, "Start a new review for a different source or release.")
+        if source == "replay":
+            assert body.replay is not None
+            try:
+                # Accept only the typed snapshot. Ignore all supplied provenance and
+                # make it impossible to replay a prior decision or dispatch authority.
+                raw = json.loads(body.replay)
+                if not isinstance(raw, dict):
+                    raise ValueError
+                evidence = ReleaseEvidence.model_validate(
+                    {**raw, "source": "replay", "scenario": "replay"}
+                )
+            except ValidationError as exc:
+                problem = exc.errors(include_input=False, include_context=False)[0]
+                field = ".".join(map(str, problem["loc"]))
+                message = problem["msg"].removeprefix("Value error, ")
+                # Only name fields belonging to our model, never echo unknown input keys.
+                if problem["type"] == "extra_forbidden":
+                    hint = "Remove extra fields and import only the evidence object."
+                elif field:
+                    hint = f"Check {field}. {message}"
+                else:
+                    hint = message
+                raise HTTPException(422, f"Invalid snapshot. {hint}") from exc
+            except (ValueError, RecursionError) as exc:
+                raise HTTPException(
+                    422,
+                    "Invalid snapshot. Check the commit, UTC window, counts and interval totals.",
+                ) from exc
+        elif source == "recorded" and settings.recorded_file:
             raw = json.loads(settings.recorded_file.read_text(encoding="utf8"))
             evidence = ReleaseEvidence.model_validate(
                 {**raw, "source": "recorded", "scenario": source}
@@ -227,7 +262,7 @@ def mount_reviews(
         elif source == "live":
             evidence = await settings.live_source.fetch()
         else:
-            evidence = fixture(source)
+            evidence = fixture(source, with_series=True)
         if body.omit_changes:
             if not parent or evidence.source != "fixture":
                 raise HTTPException(422, "Only a synthetic comparison can omit change evidence.")
@@ -236,14 +271,13 @@ def mount_reviews(
             previous = parent["evidence"]
             if previous["source"] != evidence.source or previous["release"] != evidence.release:
                 raise HTTPException(409, "Start a new review for a different source or release.")
+        use_models = source != "replay" and who.workspace == settings.source_workspace
         result = await review(
             evidence,
             scope=who.workspace,
             parent=parent,
-            agent_factory=settings.agent_factory
-            if who.workspace == settings.source_workspace
-            else None,
-            model_revision=settings.model_revision,
+            agent_factory=settings.agent_factory if use_models else None,
+            model_revision=settings.model_revision if use_models else "",
             max_tokens=settings.max_tokens,
             max_cost_usd=settings.max_cost_usd,
         )
@@ -256,6 +290,8 @@ def mount_reviews(
 
     @router.post("/reviews")
     async def create_review(body: ReviewRequest, who: Identity = operator) -> dict:
+        if (body.scenario == "replay") != (body.replay is not None):
+            raise HTTPException(422, "A snapshot belongs only to an imported replay.")
         if body.scenario not in sources(who.workspace):
             raise HTTPException(404, "Source unavailable.")
         if settings.shadow and body.scenario not in FIXTURES and not body.manual_verdict:
@@ -295,6 +331,30 @@ def mount_reviews(
         finally:
             release()
 
+    @router.get("/reviews")
+    def recent_reviews(who: Identity = viewer) -> list[dict]:
+        """Workspace search needs only recent labels. Exclude counts, prompts and decisions' text."""
+        with settings.connect() as db:
+            rows = db.execute(
+                """SELECT * FROM reviews WHERE workspace=? AND created>=? AND result IS NOT NULL
+                   ORDER BY created DESC LIMIT 100""",
+                (who.workspace, store.cutoff()),
+            )
+            results = []
+            for row in rows:
+                item = store.expand(row)
+                summary = {key: item[key] for key in ("id", "created", "actor", "verdict", "title")}
+                summary.update(
+                    {
+                        key: item["evidence"][key]
+                        for key in ("release", "source", "scenario", "owner", "sha", "cohort")
+                    }
+                )
+                if item["decision"]:
+                    summary["decision"] = {"verdict": item["decision"]["verdict"]}
+                results.append(summary)
+            return results
+
     @router.get("/reviews/{rid}")
     def get_review(rid: str, who: Identity = viewer) -> dict:
         return store.get(who.workspace, rid)
@@ -330,6 +390,8 @@ def mount_reviews(
     @router.post("/reviews/{rid}/draft")
     def draft(rid: str, body: Draft, who: Identity = operator) -> dict:
         item = store.get(who.workspace, rid)
+        if item["evidence"]["source"] not in {"fixture", "live", "recorded"}:
+            raise HTTPException(409, "Imported replays cannot create issues.")
         if item["verdict"] != "HOLD" or item["superseded"]:
             raise HTTPException(409, "Only the current hold can open a sandbox issue.")
         return tickets.request(
@@ -373,6 +435,10 @@ def mount_reviews(
             tickets.set_halted(who.workspace, who.user, who.role, body.paused)
         return body.model_dump()
 
+    @router.get("/fixtures/regression/snapshot")
+    def sample_snapshot(who: Identity = viewer) -> dict:
+        return fixture("regression", with_series=True).snapshot()
+
     @router.get("/fixtures/{name}/comparison")
     async def comparison(name: str, who: Identity = viewer) -> dict:
         if name not in FIXTURES:
@@ -395,7 +461,7 @@ def mount_reviews(
         items = [store.expand(row) for row in rows]
         selected = store.get(ws, review_id) if review_id else items[0] if items else None
         if selected is None:
-            selected = await review(fixture("regression"), scope=ws)
+            selected = await review(fixture("regression", with_series=True), scope=ws)
         parent = None
         if selected.get("parent_id"):
             parent = next((r for r in items if r["id"] == selected["parent_id"]), None)

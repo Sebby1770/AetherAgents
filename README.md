@@ -43,9 +43,18 @@ cases and three workflow templates run offline without provider credentials.
 
 ![Studio showing a 5% rollout hold, mobile-wallet error rates, and the evidence for the decision](docs/images/studio.png)
 
-- **Release review** shows the policy, exact counts, source window and deadline.
-  Start a review, request a sandbox issue, then recover its receipt from another
-  browser. Compare versions to see which work was reused.
+- **First crossing** takes you to 10:08 UTC. Both groups have 1,074 requests.
+  The canary has 11 errors against 5 in the control. Step back one minute to
+  see why Studio waited for more traffic.
+- **[What if?](docs/scenario-lab.md)** tests the policy without changing the
+  review. With 2,000 requests, 19 canary errors would qualify for human
+  review. The twentieth would trigger a hold.
+- **[Import snapshot](docs/release-evaluation.md#replay-a-json-snapshot)** runs
+  your counts through the policy. Replays are marked unverified and
+  cannot call a model or create an issue.
+- **[Discussion](docs/discussion.md)** keeps questions, replies and resolutions
+  with the exact version. [Download a printable brief](docs/brief.md) for
+  the handoff. Use **⌘K** or **Ctrl+K** to find reviews, pages, agents and runs.
 - **Evaluations** replays four labeled cases. Compare scripted reviewers on
   identical evidence or score blinded observations from your own study.
 - **Workflows** runs a four-agent graph with two parallel specialists. Close the

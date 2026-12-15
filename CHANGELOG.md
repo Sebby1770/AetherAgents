@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Release trends** show cumulative error rates, exact interval counts and the
+  first threshold crossing with sufficient traffic. Optional time series
+  are checked against both arms of the aggregate evidence.
+- **Scenario simulation** tests error counts, freshness and check status
+  against the saved policy without modifying a review. JSON replays run
+  without external connectors or model calls.
+- **Review collaboration** adds version-specific discussions, offline HTML
+  briefs and keyboard search for releases, pages, agents and workflow runs.
 - **AetherAgents Studio** includes a release review desk, evidence and policy
   inspection, version comparison, a reviewer inbox and workspace operations.
   Four synthetic cases and three workflow templates run offline.
