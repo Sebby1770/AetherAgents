@@ -8,12 +8,18 @@
   let host, data, currentView, selectedTab, loading, currentRoute;
   let busy = false;
   const labels = { HOLD: "Hold", ELIGIBLE: "Eligible", INSUFFICIENT: "Insufficient evidence" };
-  const sources = { fixture: "Synthetic", recorded: "Recorded", live: "Live snapshot" };
+  const sources = {
+    fixture: "Synthetic",
+    recorded: "Recorded",
+    live: "Live snapshot",
+    replay: "Unverified replay",
+  };
   const tabs = {
     evidence: "Evidence",
     execution: "Execution",
     versions: "Versions",
     approvals: "Approvals",
+    discussion: "Discussion",
   };
   const time = (seconds) =>
     new Date(seconds * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
@@ -36,6 +42,20 @@
     const item = el("button", style, text);
     item.type = "button";
     item.addEventListener("click", cb);
+    return item;
+  }
+  function icon(id) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("class", "icon");
+    svg.setAttribute("aria-hidden", "true");
+    const use = document.createElementNS(svg.namespaceURI, "use");
+    use.setAttribute("href", "#i-" + id);
+    svg.append(use);
+    return svg;
+  }
+  function action(name, id, cb, style = "button secondary") {
+    const item = button(name, cb, style);
+    item.prepend(icon(id));
     return item;
   }
   function pill(text, kind = "") {
@@ -119,6 +139,8 @@
   }
   function lock() {
     loading?.abort();
+    window.ScenarioLab.lock();
+    window.Discussion.lock();
     host = null;
     data = null;
     $("[data-page-description]").replaceChildren();
@@ -128,7 +150,7 @@
     $("#pending-count").hidden = true;
     for (const panel of document.querySelectorAll(".desk")) panel.replaceChildren();
   }
-  async function request(path, options = {}) {
+  async function fetchResponse(path, options = {}) {
     const context = host;
     const result = await context.runtimeFetch("./api/" + path, { cache: "no-store", ...options });
     if (context !== host) throw new DOMException("Workspace changed", "AbortError");
@@ -137,7 +159,13 @@
       throw new DOMException("Sign in", "AbortError");
     }
     if (!result.ok) throw new Error(await context.responseError(result));
-    return result.json();
+    return result;
+  }
+  async function request(path, options) {
+    const context = host;
+    const value = await (await fetchResponse(path, options)).json();
+    if (context !== host) throw new DOMException("Workspace changed", "AbortError");
+    return value;
   }
   function failure(error, retry) {
     if (!host || error.name === "AbortError") return;
@@ -173,13 +201,85 @@
       for (const b of buttons) b.disabled = false;
     }
   }
+  async function sampleSnapshot() {
+    try {
+      const sample = await request("fixtures/regression/snapshot");
+      download(JSON.stringify(sample, null, 2), "checkout-example.json", "application/json");
+    } catch (error) {
+      failure(error, sampleSnapshot);
+    }
+  }
+  function snapshotInput() {
+    const file = el("input", "rv-input");
+    file.type = "file";
+    file.accept = ".json,application/json";
+    const status = el("p", "rv-preview");
+    status.setAttribute("role", "status");
+    const area = el(
+      "div",
+      "rv-import",
+      field("Snapshot or Studio export", file),
+      status,
+      el(
+        "p",
+        "",
+        "Only evidence is imported. Running the review saves an unverified replay to this workspace. Decisions and approvals stay out of the import.",
+      ),
+      button("Download example JSON", sampleSnapshot, "inline-link"),
+    );
+    let payload;
+    file.addEventListener("change", async () => {
+      const selected = file.files[0];
+      payload = null;
+      status.textContent = "";
+      file.setCustomValidity("");
+      if (!selected) return;
+      file.setCustomValidity("Reading snapshot…");
+      try {
+        if (selected.size > 1048576) throw new Error("Choose a JSON file under 1 MiB.");
+        const record = JSON.parse(await selected.text());
+        if (selected !== file.files[0]) return;
+        const value = record?.review?.evidence ?? record?.evidence ?? record;
+        if (typeof value?.release !== "string" || typeof value.sha !== "string")
+          throw new Error("Choose a release snapshot or a Studio review export.");
+        const encoded = JSON.stringify(value);
+        if (new Blob([encoded]).size > 131072)
+          throw new Error("The evidence must fit within 128 KiB.");
+        status.textContent =
+          value.release +
+          " · " +
+          value.sha.slice(0, 8) +
+          " · " +
+          (value.series?.length ? value.series.length + " intervals" : "Totals only");
+        file.setCustomValidity("");
+        payload = encoded;
+      } catch (error) {
+        if (selected !== file.files[0]) return;
+        status.textContent =
+          error instanceof SyntaxError
+            ? "Invalid JSON. Check the file or try the example."
+            : error.message;
+        file.setCustomValidity(status.textContent);
+      }
+    });
+    return {
+      area,
+      value: () => payload,
+      enable(on) {
+        area.hidden = file.disabled = !on;
+        file.required = on;
+      },
+    };
+  }
   function newReview(parent, initial) {
     const fork = Boolean(parent);
     const choices = Object.fromEntries(
       Object.entries(data.sources).filter(([key]) => {
         if (!parent) return true;
         const source = parent.evidence.source;
-        return source === "fixture" ? !["recorded", "live"].includes(key) : key === source;
+        return source === "fixture"
+          ? !["recorded", "live", "replay"].includes(key)
+          : key === source;
       }),
     );
     const scenario = select(choices, initial || Object.keys(choices)[0]);
@@ -189,8 +289,10 @@
     const challenge = fork && parent.evidence.source === "fixture";
     const prior = select({ "": "Select a verdict", ...labels });
     const manual = field("Independent decision", prior);
+    const snapshot = snapshotInput();
     function update() {
-      manual.hidden = !(data.shadow && ["recorded", "live"].includes(scenario.value));
+      snapshot.enable(scenario.value === "replay");
+      manual.hidden = !(data.shadow && ["recorded", "live", "replay"].includes(scenario.value));
       prior.required = !manual.hidden;
     }
     scenario.addEventListener("change", update);
@@ -212,6 +314,7 @@
             "reviews",
             {
               scenario: scenario.value,
+              replay: scenario.value === "replay" ? snapshot.value() : undefined,
               request_key: key,
               parent_id: parent?.id || null,
               reason: rationale.value,
@@ -221,6 +324,7 @@
             (r) => openReview(r.id, fork ? "versions" : "evidence"),
           ),
         field("Evidence window", scenario),
+        snapshot.area,
         manual,
         challenge ? field("Exclude changed files from this comparison", omit) : null,
         fork ? field("Why is the evidence changing?", rationale) : null,
@@ -388,17 +492,30 @@
   }
   function hero(r) {
     const e = r.evidence;
+    const totals = chart(r);
+    const graph = e.series?.length ? window.ReleaseTrend(e, totals, r.first_crossing_s) : null;
     return el(
       "section",
       "rv-hero " + r.verdict,
       el(
         "div",
         "rv-intent",
-        el("div", "rv-kicker", el("i"), "Recommendation"),
+        el("div", "rv-kicker", el("i"), e.source === "replay" ? "Replay result" : "Recommendation"),
         el("h2", "", r.title),
         el("p", "", r.reason),
+        el(
+          "div",
+          "rv-explore",
+          action(
+            "What if?",
+            "sliders",
+            () => window.ScenarioLab.open({ review: r, request }),
+            "rv-simulate",
+          ),
+          graph?.jump,
+        ),
       ),
-      chart(r),
+      graph?.shell ?? totals,
       el(
         "div",
         "rv-footer",
@@ -459,7 +576,13 @@
       item(
         "Required checks",
         e.checks.length + " checks · " + e.sha.slice(0, 8),
-        ok ? "Passed" : e.ci === "failed" && e.ci_sha === e.sha ? "Failed" : "Unverified",
+        ok
+          ? e.source === "replay"
+            ? "Reported pass"
+            : "Passed"
+          : e.ci === "failed" && e.ci_sha === e.sha
+            ? "Failed"
+            : "Unverified",
         ok ? "green" : "red",
         "checks",
       ),
@@ -738,6 +861,13 @@
     dialog("Sandbox proposal", ...content);
   }
   function approvals(r) {
+    if (r.evidence.source === "replay")
+      return el(
+        "article",
+        "rv-card",
+        heading("Sandbox issues"),
+        empty("Imported replays can’t request approvals or create issues."),
+      );
     const entries = data.approvals.filter((a) => a.review_id === r.id);
     const allowed =
       can("operator") &&
@@ -807,6 +937,15 @@
       failure(error, () => exportCase(r));
     }
   }
+  async function downloadBrief(r) {
+    const context = host;
+    try {
+      const file = await (await fetchResponse(reviewPath(r) + "/brief")).blob();
+      if (host === context) download(file, "release-" + r.id + ".html", "text/html");
+    } catch (error) {
+      failure(error, () => downloadBrief(r));
+    }
+  }
   function exportReview(r) {
     download(
       JSON.stringify(
@@ -827,17 +966,28 @@
     a.click();
     setTimeout(() => URL.revokeObjectURL(file), 1000);
   }
+  function discussion(review) {
+    return window.Discussion.render({ review, request, identity: host.identity });
+  }
   function release(panel) {
     const r = data.selected,
       e = r.evidence;
     const subtitle = $("[data-page-description]");
     subtitle.replaceChildren(
-      e.release + " · " + (data.sources[e.scenario] || e.scenario) + " ",
+      (e.source === "replay"
+        ? e.release
+        : e.release + " · " + (data.sources[e.scenario] || e.scenario)) + " ",
       pill(sources[e.source]),
     );
     if (r.superseded) subtitle.append(" ", pill("Superseded"));
     if (!r.id) subtitle.append(" ", pill("Preview"));
-    if (r.id) actions.append(button("Export JSON", () => exportReview(r), "button secondary"));
+    if (r.id)
+      actions.append(
+        button("Export JSON", () => exportReview(r), "button secondary"),
+        action("Download brief", "brief", () => downloadBrief(r)),
+      );
+    else if (can("operator") && !data.paused)
+      actions.append(action("Import snapshot", "import", () => newReview(null, "replay")));
     if (can("operator") && !data.paused) {
       if (r.id && !r.superseded)
         actions.append(
@@ -854,14 +1004,28 @@
     const tab = Object.hasOwn(tabs, selectedTab) ? selectedTab : "evidence";
     for (const [id, title] of Object.entries(tabs)) {
       const btn = button(title, () => openReview(r.id, id), "rv-tab");
+      btn.prepend(
+        icon(
+          {
+            evidence: "pulse",
+            execution: "topology",
+            versions: "history",
+            approvals: "success",
+            discussion: "chat",
+          }[id],
+        ),
+      );
       if (tab === id) btn.setAttribute("aria-current", "page");
       nav.append(btn);
     }
-    panel.append(hero(r), nav, { evidence, execution, versions, approvals }[tab](r));
+    panel.append(hero(r), nav, { evidence, execution, versions, approvals, discussion }[tab](r));
   }
   function inbox(panel) {
     if (can("operator") && !data.paused)
-      actions.append(button("+ New review", () => newReview(), "button primary"));
+      actions.append(
+        action("Import snapshot", "import", () => newReview(null, "replay")),
+        button("+ New review", () => newReview(), "button primary"),
+      );
     const outstanding = data.approvals.filter((a) =>
       ["pending", "unknown", "dispatching", "approved"].includes(a.status),
     );
@@ -963,7 +1127,11 @@
               ["Review", "Owner", "Recommendation", "Human decision", "Decision due", "Created"],
               list.map((r) => [
                 button(
-                  r.release + " · " + (data.sources[r.scenario] || r.scenario),
+                  r.release +
+                    " · " +
+                    (r.source === "replay"
+                      ? sources.replay
+                      : data.sources[r.scenario] || r.scenario),
                   () => openReview(r.id),
                   "inline-link",
                 ),
@@ -1103,7 +1271,7 @@
   }
   function evaluation(panel) {
     const report = data.report;
-    const reviews = data.reviews.filter((r) => r.source !== "fixture");
+    const reviews = data.reviews.filter((r) => ["recorded", "live"].includes(r.source));
     const judged = reviews.filter((r) => r.decision),
       accepted = judged.filter((r) => r.decision.accepted);
     const byTime = judged.map((r) => r.decision.active_seconds).sort((a, b) => a - b);
@@ -1307,5 +1475,8 @@
     },
     lock,
     show,
+    async reviews(signal) {
+      return request("reviews", { signal });
+    },
   };
 })();

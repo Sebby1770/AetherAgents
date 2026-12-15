@@ -24,7 +24,7 @@ SQLite sandbox. Each saved review has a shareable link within its workspace.
 | Time | Action | What to check |
 | --- | --- | --- |
 | 0:00 | Select **Start review** and run **Regression**. | The owner, deadline, rollout, input window and commit stay visible. |
-| 0:35 | Choose **Inspect evidence**, then **View rule**. | Divide 48 and 10 by 2,000. The difference is 1.90 points. The dashed line marks the absolute canary threshold, 0.50% plus 0.50 points. |
+| 0:35 | Choose **First crossing**, then **Totals** and **Inspect evidence**. | Divide 48 and 10 by 2,000. The difference is 1.90 points. The dashed line marks the absolute canary threshold, 0.50% plus 0.50 points. |
 | 1:15 | Under **Execution**, open **Change review**. Compare the same regression with **Exclude changed files** selected and record a reason. | The source file link disappears. The prior review remains intact. Commit checks and telemetry are reusable. The hold still applies. |
 | 2:00 | In **Approvals**, draft an issue. Open it, decline with a reason, then submit a revised title and body. | Review the destination, owner, exact payload, digest, operation key and expiry. Declining produced no ticket. |
 | 2:45 | Open the revision. Select **Run recovery drill**, then **Approve and interrupt**. Copy the link to a second browser. Open the proposal and select **Recover receipt**. | The drill interrupts local confirmation after the sandbox accepts the issue. Refresh the first browser and repeat the approval. Both browsers show the same single receipt. |
@@ -38,6 +38,29 @@ an optional timezone-aware `decision_due`. The deadline is informational.
 The source window and policy determine freshness.
 
 [Desktop preview](images/studio.png) · [Mobile preview](images/studio-mobile.png)
+
+## Investigate the hold
+
+**First crossing** moves the chart to 10:08 UTC. At that point the canary had
+11 errors in 1,074 requests, compared to 5 in the control. Use the arrow keys,
+a pointer or touch to inspect each cumulative reading. Press Escape to return to
+the full window. At 10:07 neither arm had the 1,000 requests needed for a
+decision. The chart leaves missing observations blank. **Totals** is available
+even when the source provides no intervals.
+
+Open **[What if?](scenario-lab.md)**. **Just below** and **At limit** differ
+by one error. **Stale window** shows why improving the counts alone may
+still leave the release owner without enough evidence.
+
+![Checking the last eligible count against the original hold](images/what-if.png)
+
+Use [a JSON snapshot](release-evaluation.md#replay-a-json-snapshot) to try
+another cohort. On a saved review, open [Discussion](discussion.md) to
+resolve a question or [Download brief](brief.md) to print the decision.
+Press **⌘K** or **Ctrl+K** to search pages, agents, recent workflow runs
+and the latest 100 saved reviews. Try a cohort name, owner or commit prefix.
+Use **↑** and **↓** to move, **Enter** to open a result and **Escape** to close.
+Search terms stay in the browser.
 
 ## Connect a team
 

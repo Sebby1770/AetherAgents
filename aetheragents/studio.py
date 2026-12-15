@@ -263,8 +263,11 @@ def _mount_studio(
     from fastapi.staticfiles import StaticFiles
     from starlette.concurrency import run_in_threadpool
 
+    from .brief import mount_briefs
+    from .discussion import mount_discussion
     from .durable import mount_runs
     from .release_api import mount_reviews
+    from .simulation import mount_simulation
     from .workspace import StudioSettings, authorizer
 
     settings = settings or StudioSettings()
@@ -279,6 +282,9 @@ def _mount_studio(
 
     mount_runs(app, workflows, settings, authorize, timeout_s, reserve)
     mount_reviews(app, settings, authorize, timeout_s, reserve)
+    mount_discussion(app, settings, authorize)
+    mount_simulation(app, settings, authorize)
+    mount_briefs(app, settings, authorize)
 
     @app.get("/studio/api/workflows")
     async def catalog(person: Any = viewer) -> dict[str, Any]:

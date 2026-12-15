@@ -56,10 +56,18 @@ class Observation(_Record):
         return Fraction(100 * self.errors, self.requests) if self.requests else None
 
 
+class Interval(_Record):
+    """Counts *during* one interval, ending this many seconds after window start."""
+
+    end_s: int = Field(gt=0, strict=True)
+    control: Observation
+    canary: Observation
+
+
 class ReleaseEvidence(_Record):
     """A single decision-time snapshot. Missing checks and incomplete data fail closed."""
 
-    source: Literal["fixture", "recorded", "live"] = "recorded"
+    source: Literal["fixture", "recorded", "live", "replay"] = "recorded"
     scenario: Label = "recorded"
     release: Label
     sha: Sha
@@ -82,11 +90,34 @@ class ReleaseEvidence(_Record):
     other_control: Observation | None = None
     other_canary: Observation | None = None
     query_revision: Label = "server-errors-v1"
+    series: tuple[Interval, ...] = Field(default=(), max_length=120)
+
+    def snapshot(self) -> dict[str, Any]:
+        # Existing cases, including their blind tokens, must round-trip unchanged.
+        return self.model_dump(mode="json", exclude=set() if self.series else {"series"})
 
     @model_validator(mode="after")
     def validate_window(self) -> ReleaseEvidence:
         if self.window_start >= self.window_end or self.window_end > self.captured_at:
             raise ValueError("The observation window must end before or at capture")
+        if self.series:
+            if len(self.series) < 2:
+                raise ValueError("Include at least two intervals or omit the series")
+            duration = (self.window_end - self.window_start).total_seconds()
+            if self.series[-1].end_s != duration or any(
+                right.end_s <= left.end_s
+                for left, right in zip(self.series, self.series[1:], strict=False)
+            ):
+                raise ValueError("Intervals must increase in time and cover the observation window")
+            for key in ("control", "canary"):
+                total = getattr(self, key)
+                parts = [getattr(pair, key) for pair in self.series]
+                if (
+                    not total
+                    or sum(p.requests for p in parts) != total.requests
+                    or sum(p.errors for p in parts) != total.errors
+                ):
+                    raise ValueError(f"Interval counts must match the {key} totals")
         return self
 
 
@@ -100,7 +131,27 @@ class ReleasePolicy(_Record):
 DEFAULT_POLICY = ReleasePolicy()
 
 
-def fixture(name: str) -> ReleaseEvidence:
+def _demo_series(name: str) -> tuple[Interval, ...]:
+    """Frozen one-minute buckets, checked against the same totals as the policy."""
+    traffic = (132, 140, 126, 146, 134, 131, 128, 137, 127, 130, 136, 139, 134, 128, 132)
+    control = (1, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1)
+    canary = (1, 0, 1, 1, 0, 1, 2, 5, 6, 4, 6, 5, 6, 4, 6)
+    if name == "fresh":
+        canary = (1, 1, 0, 1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1)
+    if name == "sparse":
+        # These small samples would make a noisy trend look more conclusive than it is.
+        return ()
+    return tuple(
+        Interval(
+            end_s=(i + 1) * 60,
+            control=Observation(requests=n, errors=control[i]),
+            canary=Observation(requests=n, errors=canary[i]),
+        )
+        for i, n in enumerate(traffic)
+    )
+
+
+def fixture(name: str, *, with_series: bool = False) -> ReleaseEvidence:
     """Return one of the four reproducible, time-frozen Checkout examples."""
     try:
         errors, count, minute, age = {
@@ -117,6 +168,7 @@ def fixture(name: str) -> ReleaseEvidence:
     return ReleaseEvidence(
         source="fixture",
         scenario=name,
+        series=_demo_series(name) if with_series else (),
         release="Checkout 184",
         sha=sha,
         owner="Checkout on-call",
@@ -183,6 +235,24 @@ def _telemetry_problem(e: ReleaseEvidence, policy: ReleasePolicy) -> str | None:
         return "The telemetry window is stale."
     if min(e.control.requests, e.canary.requests) < policy.min_requests:
         return f"Each cohort needs at least {policy.min_requests:,} requests."
+    return None
+
+
+def _first_crossing(e: ReleaseEvidence, policy: ReleasePolicy) -> int | None:
+    """First measured cumulative gap at the limit with enough traffic in both arms."""
+    if not e.series or _telemetry_problem(e, policy):
+        return None
+    limit = Fraction(str(policy.max_delta_pp))
+    requests_a = requests_b = errors_a = errors_b = 0
+    for interval in e.series:
+        requests_a += interval.control.requests
+        requests_b += interval.canary.requests
+        errors_a += interval.control.errors
+        errors_b += interval.canary.errors
+        if min(requests_a, requests_b) >= policy.min_requests:
+            gap = Fraction(100 * errors_b, requests_b) - Fraction(100 * errors_a, requests_a)
+            if gap >= limit:
+                return interval.end_s
     return None
 
 
@@ -339,7 +409,7 @@ async def review(
     if not scope.strip():
         raise ValueError("A workspace is required")
     e = evidence
-    snapshot = e.model_dump(mode="json")
+    snapshot = e.snapshot()
     rules = policy.model_dump(mode="json")
     scope_key = _digest(scope)
     if parent and parent.get("scope_digest") != scope_key:
@@ -462,6 +532,9 @@ async def review(
         )
     }
 
+    if e.series:
+        readings["series"] = snapshot["series"]
+
     def compare() -> str:
         if e.canary is None or e.control is None:
             return "A cohort measurement is missing."
@@ -533,6 +606,7 @@ async def review(
     costs = [node["cost_usd"] for node in nodes]
     return {
         **decision,
+        "first_crossing_s": _first_crossing(e, policy),
         "evidence": snapshot,
         "policy": rules,
         "nodes": nodes,

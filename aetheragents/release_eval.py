@@ -55,7 +55,7 @@ class ReviewCase(BaseModel):
     @property
     def token(self) -> str:
         # Bind observations to the evidence actually seen, independent of the reviewer label.
-        value = [self.case_id, self.evidence.model_dump(mode="json")]
+        value = [self.case_id, self.evidence.snapshot()]
         return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:24]
 
 
@@ -105,7 +105,9 @@ def blind_pack(cases: Sequence[ReviewCase]) -> list[dict[str, Any]]:
     return [
         {
             "token": token,
-            "evidence": case.evidence.model_dump(mode="json", exclude={"scenario", "source"}),
+            "evidence": {
+                k: v for k, v in case.evidence.snapshot().items() if k not in {"scenario", "source"}
+            },
         }
         for token, case in sorted(_case_map(cases).items())
     ]

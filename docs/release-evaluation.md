@@ -53,7 +53,7 @@ PY
 python -m aetheragents.studio --evidence-file checkout.json --shadow
 ```
 
-The browser can select only the server's configured source. In the recorded
+Only the server can configure a trusted file or live connector. In the recorded
 flow the server overrides `source` and `scenario`. Use the following Python
 example to exercise the same comparison without opening a server.
 
@@ -78,6 +78,54 @@ commit, policy and its dependencies. The deterministic decision is independently
 verified on every comparison. A new time window can reuse the commit checks
 and change review. The new decision, challenger and verified brief have
 different inputs. Reused results incur zero new calls. The parent stays intact.
+
+## Replay a JSON snapshot
+
+Choose **Import snapshot** on the Studio preview. On a saved review,
+open **Review inbox → + New review** and select **Import JSON**. Download
+the example, change its counts and choose the file. You can also use
+**Export JSON** from another review. The browser reads a file of up to
+1 MiB and extracts `review.evidence`, `evidence`, or the bare snapshot.
+Run the review to send only the evidence and review options to your workspace.
+Remove private information before importing. The saved evidence is visible to
+authorized members and subject to the workspace retention period.
+
+An operator can fetch the example at `GET /studio/api/fixtures/regression/snapshot`
+and call `POST /studio/api/reviews` with `scenario` set to `replay`, a unique
+`request_key`, and `replay` containing the JSON-encoded evidence string
+(up to 131,072 characters, limited to 128 KiB by the file picker). In shadow
+mode include `manual_verdict`. The server enforces the evidence schema,
+replaces any source or scenario label and computes the recommendation from
+scratch. Imported decisions and approvals are never restored. The review
+does not fetch telemetry, contact a model, create issues or contribute to
+the recorded and live outcome metrics. You can compare another replay
+for the same release and record a new human decision.
+
+### Interval data
+
+Recorded files, telemetry and replays can include a `series` array. Each
+entry gives the counts **during** the interval, plus its end offset in
+whole seconds from the start of the observation window. This example
+covers a two-minute window with 1,000 requests per arm.
+
+```json
+{
+  "control": {"requests": 1000, "errors": 5},
+  "canary": {"requests": 1000, "errors": 10},
+  "series": [
+    {"end_s": 60, "control": {"requests": 500, "errors": 2}, "canary": {"requests": 500, "errors": 3}},
+    {"end_s": 120, "control": {"requests": 500, "errors": 3}, "canary": {"requests": 500, "errors": 7}}
+  ]
+}
+```
+
+Use 2 to 120 intervals with strictly increasing positive offsets. The last
+offset must match the window duration. Both request and error counts must
+sum to their respective totals. Omit the array if only totals are available.
+Studio plots cumulative rates and identifies the earliest measured point
+meeting both traffic minimums and the error threshold in a fresh, complete,
+matched window. The policy still evaluates the whole window, so a brief
+crossing can coexist with a final recommendation below the limit.
 
 ## Connect read-only sources
 
@@ -107,7 +155,7 @@ python -m aetheragents.studio --live --shadow --workspace payments --identities 
 Use the recorded sample above as the telemetry shape. The connector accepts
 `release`, `owner`, `rollout_pct`, `sha`, `cohort`, `window_start`, `window_end`,
 `matched`, `complete`, `control`, `canary`, `other_control`, `other_canary`,
-`query_revision` and `changes`. Timestamps include a UTC offset. Each arm
+`series`, `decision_due`, `query_revision` and `changes`. Timestamps include a UTC offset. Each arm
 contains nonnegative integer `requests` and `errors` with errors at most
 requests. The other-traffic arms are optional. Supply `changes` as a bounded
 list of sanitized source paths. Use `query_revision` to identify the

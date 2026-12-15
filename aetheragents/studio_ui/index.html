@@ -11,12 +11,37 @@
     <link rel="stylesheet" href="./assets/topology.css" />
     <script defer src="./assets/topology.js"></script>
     <link rel="stylesheet" href="./assets/review.css" />
+    <link rel="stylesheet" href="./assets/lab.css" />
+    <link rel="stylesheet" href="./assets/discussion.css" />
+    <link rel="stylesheet" href="./assets/intelligence.css" />
+    <script defer src="./assets/trends.js"></script>
+    <script defer src="./assets/lab.js"></script>
+    <script defer src="./assets/discussion.js"></script>
+    <script defer src="./assets/search.js"></script>
     <script defer src="./assets/review.js"></script>
     <script defer src="./assets/studio.js"></script>
   </head>
   <body>
     <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <defs>
+        <symbol id="i-search" viewBox="0 0 24 24">
+          <circle cx="10" cy="10" r="6.7" />
+          <path d="m15 15 6 6" />
+        </symbol>
+        <symbol id="i-sliders" viewBox="0 0 24 24">
+          <path d="M3 7h4m5 0h9M3 17h9m5 0h4" />
+          <circle cx="9.5" cy="7" r="2.5" />
+          <circle cx="14.5" cy="17" r="2.5" />
+        </symbol>
+        <symbol id="i-import" viewBox="0 0 24 24">
+          <path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5" />
+        </symbol>
+        <symbol id="i-brief" viewBox="0 0 24 24">
+          <path d="M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h4" />
+        </symbol>
+        <symbol id="i-chat" viewBox="0 0 24 24">
+          <path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-6 4V5a1 1 0 0 1 1-1Z M8 9h8m-8 4h5" />
+        </symbol>
         <symbol id="i-workflows" viewBox="0 0 24 24">
           <rect x="3" y="3" width="7" height="7" rx="1.5" />
           <rect x="14" y="3" width="7" height="7" rx="1.5" />
@@ -161,6 +186,16 @@
           ><span>Workspace</span><span class="slash" aria-hidden="true">/</span
           ><strong data-current-view>Release review</strong>
         </div>
+        <button
+          type="button"
+          id="find-trigger"
+          aria-label="Search workspace"
+          aria-keyshortcuts="Meta+k Control+k"
+          disabled
+        >
+          <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg
+          ><span>Search workspace</span><kbd>⌘ K</kbd>
+        </button>
         <div class="runtime-pill">
           <span class="runtime-led"></span><span data-runtime-status>Connecting</span>
         </div>
@@ -319,6 +354,27 @@
         </div>
       </main>
     </div>
+    <dialog id="find-dialog" aria-label="Search workspace">
+      <div class="find-input">
+        <svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>
+        <input
+          id="find-text"
+          autofocus
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          aria-controls="find-options"
+          aria-label="Search workspace"
+          placeholder="Search releases, pages, agents and runs…"
+          autocomplete="off"
+        />
+        <button type="button" aria-label="Close search" data-action="close-dialog">
+          <svg class="icon" aria-hidden="true"><use href="#i-cross"></use></svg>
+        </button>
+      </div>
+      <div id="find-options" role="listbox" aria-label="Matching results"></div>
+      <footer><span role="status"></span><span>↑ ↓ Navigate &nbsp; ↵ Open</span></footer>
+    </dialog>
     <dialog id="review-dialog" aria-labelledby="review-dialog-title">
       <div class="detail-head">
         <h2 id="review-dialog-title"></h2>
