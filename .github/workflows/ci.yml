@@ -85,5 +85,8 @@ jobs:
           trap 'kill "$studio_pid"' EXIT
           curl --silent --show-error --fail --retry-connrefused --retry 12 --retry-delay 1 \
             http://127.0.0.1:8765/studio/ --output /dev/null
+          /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_insights.py" http://127.0.0.1:8765/studio/
           /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_release.py" http://127.0.0.1:8765/studio/
           /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_studio.py" http://127.0.0.1:8765/studio/
+          /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_compare.py" http://127.0.0.1:8765/studio/
+          /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_builder.py" http://127.0.0.1:8765/studio/

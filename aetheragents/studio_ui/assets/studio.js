@@ -9,6 +9,11 @@
   const savedLimit = 30;
   const promptLimit = 4000;
   const views = {
+    builder: ["Workflow builder", "Design, version and run an offline agent workflow."],
+    insights: [
+      "Workflow insights",
+      "Explore outcomes, processing time and usage across this workspace.",
+    ],
     review: ["Release review", "Inspect the rollout evidence and record a decision."],
     inbox: ["Review inbox", "Find pending approvals and revisit earlier releases."],
     evaluation: ["Evaluations", "Compare verified policy outcomes with expected decisions."],
@@ -51,6 +56,86 @@
   let runs = [];
   let submitting = false;
   let historyRequest = 0;
+  let builder = null,
+    insights = null;
+  const savedVersions = new Map();
+  const compare = (selected) => window.RunCompare.open({ runs: recentRuns(), selected, workflows });
+  const { button: control } = window.StudioUI;
+  const compareButton = control("Compare runs", () => compare(null), "button secondary", "compare");
+  const editButton = control(
+    "Edit in builder",
+    () => {
+      const entry = currentWorkflow();
+      selectView("builder");
+      if (entry?.blueprint_id) builder?.open(entry);
+    },
+    "button secondary",
+    "builder",
+  );
+  compareButton.disabled = true;
+  $("#workflow-actions").prepend(editButton, compareButton);
+  async function workspaceRequest(path, options = {}) {
+    const person = identity;
+    const check = () => {
+      if (!ready || !person || identity !== person)
+        throw new DOMException("Workspace changed", "AbortError");
+    };
+    check();
+    const response = await runtimeFetch("./api/" + path, { cache: "no-store", ...options });
+    check();
+    if (response.status === 401) {
+      askForKey();
+      throw new DOMException("Sign in", "AbortError");
+    }
+    if (!response.ok) throw new Error(await responseError(response));
+    const value = await response.json();
+    check();
+    return value;
+  }
+  function published(entry) {
+    const prior = workflows.find((w) => w.blueprint_id === entry.blueprint_id);
+    if (prior) {
+      savedVersions.set(prior.id, prior);
+      if (prior.version > entry.version) return;
+    }
+    const list = workflows.filter((w) => w.blueprint_id !== entry.blueprint_id);
+    const first = list.findIndex((w) => w.blueprint_id);
+    list.splice(first === -1 ? list.length : first, 0, entry);
+    workflows = list;
+    if (!active && !submitting) selectedId = entry.id;
+    renderDirectory();
+    renderWorkflow();
+  }
+  function connectTools() {
+    builder?.destroy();
+    insights?.destroy();
+    savedVersions.clear();
+    compareButton.disabled = false;
+    builder = window.StudioBuilder.create({
+      canOperate,
+      busy: () => Boolean(active || submitting),
+      api: workspaceRequest,
+      library: () => workflows.filter((w) => w.blueprint_id),
+      published,
+      start(entry, prompt) {
+        if (active || submitting) {
+          notice("Wait for the active workflow to finish.");
+          return;
+        }
+        savedVersions.set(entry.id, entry);
+        selectedId = entry.id;
+        renderWorkflow();
+        executeRun(prompt);
+      },
+    });
+    insights = window.StudioInsights.create({
+      api: workspaceRequest,
+      selectView,
+      inspect: async (id) =>
+        openRun(fromServer(await workspaceRequest("runs/" + encodeURIComponent(id)))),
+    });
+    if (view === "insights") insights.show();
+  }
 
   function make(tag, className, content) {
     const el = document.createElement(tag);
@@ -162,7 +247,7 @@
   }
 
   function currentWorkflow() {
-    return workflows.find((w) => w.id === selectedId);
+    return workflows.find((w) => w.id === selectedId) || savedVersions.get(selectedId);
   }
   function elapsed(seconds) {
     if (!Number.isFinite(seconds)) return "—";
@@ -214,9 +299,13 @@
 
   function selectView(name, syncUrl = true) {
     const route = name.split("/")[0];
-    view = Object.hasOwn(views, route) ? route : "review";
+    view = Object.hasOwn(views, route) ? route : "builder";
     const isDesk = ["review", "inbox", "evaluation", "operations"].includes(view);
-    $("#workflow-actions").hidden = isDesk;
+    const standalone = ["builder", "insights"].includes(view);
+    $("#page-intro").hidden = standalone;
+    $("#workflow-actions").hidden = isDesk || standalone;
+    compareButton.hidden = view !== "history";
+    editButton.hidden = view !== "workflows";
     $("#review-actions").hidden = !isDesk;
     document.body.dataset.view = view;
     all("[data-panel]").forEach((el) => {
@@ -234,7 +323,12 @@
     setText("[data-page-description]", views[view][1]);
     document.title = `${views[view][0]} · AetherAgents Studio`;
     if (syncUrl && location.hash !== "#" + name) history.pushState(null, "", "#" + name);
-    if (ready) window.ReviewDesk.show(view, name);
+    if (ready) {
+      window.ReviewDesk.show(view, name);
+      if (view === "insights") insights?.show();
+      else insights?.hide();
+      if (view === "builder") builder?.refresh();
+    }
     const drawerWasOpen = document.body.classList.contains("nav-open");
     toggleNav(false);
     if (drawerWasOpen) $("#main").focus();
@@ -255,10 +349,14 @@
     const select = $("#workflow-select");
     if (select) {
       select.replaceChildren(
-        ...workflows.map((workflow) => new Option(workflow.name, workflow.id)),
+        ...(w && !workflows.includes(w) ? [w, ...workflows] : workflows).map(
+          (flow) => new Option(flow.name + (flow.version ? " · v" + flow.version : ""), flow.id),
+        ),
       );
       select.value = selectedId;
     }
+    editButton.textContent = w?.blueprint_id ? "Edit in builder" : "Open builder";
+    editButton.disabled = !ready;
     setText("[data-workflow-name]", w?.name || "Workflow");
     setText(
       "[data-workspace-source]",
@@ -281,11 +379,71 @@
       Object.entries(run?.nodes || {}).map(([id, n]) => [id, n.status]),
     );
     window.StudioTopology?.render(w || null, states);
+    renderOutput(w, run);
+    if (view === "builder") builder?.refresh();
     for (const btn of all('[data-action="run"]'))
       btn.disabled = !canOperate() || submitting || Boolean(active);
     for (const btn of all('[data-action="cancel-run"]')) btn.hidden = !active || !canOperate();
     if ($("#workflow-select"))
       $("#workflow-select").disabled = !ready || submitting || Boolean(active);
+  }
+
+  function renderOutput(flow, run) {
+    const panel = $("#workflow-output");
+    const visible = run?.status === "completed" && flow?.source === "blueprint";
+    panel.hidden = !visible;
+    if (!visible) {
+      panel.replaceChildren();
+      delete panel.dataset.run;
+      return;
+    }
+    if (panel.dataset.run === run.id) return;
+    panel.dataset.run = run.id;
+    const { el, icon, button, download } = window.StudioUI;
+    const sources = new Set(flow.nodes.flatMap((n) => n.depends_on));
+    const results = flow.nodes.filter((n) => !sources.has(n.id));
+    const tabs = el("select", "bd-input");
+    tabs.setAttribute("aria-label", "Show agent output");
+    for (const n of [...results, ...flow.nodes.filter((n) => sources.has(n.id))])
+      tabs.add(new Option(n.name + (sources.has(n.id) ? "" : " · Final output"), n.id));
+    const copy = button(
+      "Copy output",
+      async () => {
+        const value = text.textContent;
+        try {
+          await navigator.clipboard.writeText(value);
+          if (text.textContent === value) copy.textContent = "Copied";
+        } catch {
+          window.getSelection().selectAllChildren(text);
+          copy.textContent = "Text selected";
+        }
+      },
+      "small-button",
+      "duplicate",
+    );
+    const text = el("pre", "");
+    text.tabIndex = 0;
+    const save = button(
+      "Save text",
+      () => download(text.textContent, "output-" + tabs.value + ".txt", "text/plain"),
+      "small-button",
+      "download",
+    );
+    tabs.onchange = () => {
+      text.textContent = displayOutput(run.nodes[tabs.value]) || "";
+      copy.replaceChildren(icon("duplicate"), "Copy output");
+    };
+    tabs.onchange();
+    panel.replaceChildren(
+      el(
+        "header",
+        "",
+        el("h2", "", icon("check"), "Workflow output"),
+        tabs,
+        el("div", "", copy, save),
+      ),
+      text,
+    );
   }
 
   function renderStats() {
@@ -526,7 +684,8 @@
 
   function openRun(run) {
     detail = { type: "run", id: run.id };
-    const w = workflows.find((item) => item.id === run.workflowId);
+    const w =
+      workflows.find((item) => item.id === run.workflowId) || savedVersions.get(run.workflowId);
     const meta = make("div", "detail-meta");
     meta.append(tag(run.status));
     if (run.sample) meta.append(make("span", "sample-label", "Example run"));
@@ -580,7 +739,10 @@
       const download = make("button", "detail-action", "Download run JSON");
       download.type = "button";
       download.addEventListener("click", () => downloadRun(run));
-      parts.push(download);
+      parts.push(
+        control("Compare runs", () => compare(run), "detail-action"),
+        download,
+      );
     }
     showDetail(run.name, parts);
   }
@@ -719,6 +881,17 @@
       open: () => selectView(id),
     }));
     for (const w of workflows) {
+      if (w.blueprint_id)
+        entries.push({
+          kind: "Workflow",
+          title: w.name,
+          hint: "Version " + w.version + " · " + w.description,
+          keywords: w.blueprint_id,
+          open: () => {
+            selectView("builder");
+            builder?.open(w);
+          },
+        });
       for (const n of w.nodes)
         entries.push({
           kind: "Agent",
@@ -742,6 +915,13 @@
   function lockWorkspace(status) {
     ready = false;
     detachRun();
+    compareButton.disabled = true;
+    window.RunCompare.lock();
+    builder?.destroy();
+    builder = null;
+    insights?.destroy();
+    insights = null;
+    savedVersions.clear();
     window.WorkspaceSearch.lock();
     window.ReviewDesk.lock();
     identity = null;
@@ -943,6 +1123,7 @@
         selectView,
         notice,
       });
+      connectTools();
       window.WorkspaceSearch.connect({ entries: searchEntries, selectView });
       window.ReviewDesk.show(view, location.hash.slice(1));
       setText("[data-runtime-status]", shared ? identity.role : "Local runtime");

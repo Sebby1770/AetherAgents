@@ -25,11 +25,10 @@ print(agent.run("What is 2 + 2?").output)   # -> It's 4.
 
 ## Try AetherAgents Studio
 
-Would you widen a 5% checkout rollout if every required check passed?
-Studio opens with a synthetic release where the overall error rate moves just
-0.019 percentage points. For mobile wallets, the rate jumps from 0.50% to
-2.40%. Inspect the counts, challenge the explanation, and compare a new window.
-The release owner keeps the decision.
+Build a workflow on a canvas and run it locally. The **Meeting digest** starter
+sends your notes to three agents in parallel. They produce a brief, a checklist
+and a list of recurring terms. A final agent combines the results in the order
+you choose. The starter works offline without an API key.
 
 From this checkout, in a Python 3.10+ virtual environment, run
 
@@ -38,8 +37,31 @@ python -m pip install -e '.[server]'
 python -m aetheragents.studio
 ```
 
-Open [Studio on localhost](http://127.0.0.1:8000/studio/). The four built-in
-cases and three workflow templates run offline without provider credentials.
+Open [Studio on localhost](http://127.0.0.1:8000/studio/). In a new workspace,
+select **Save & run → Start run** to try the sample. **Workflow output** lets
+you read, copy or download the digest and inspect any intermediate result.
+
+![Studio Builder showing three parallel branches from Notes to Digest and a panel for editing the selected agent](docs/images/builder.png)
+
+- **[Builder](docs/workflow-builder.md)** lets you add agents, connect inputs
+  and save versions. Select the workflow name to switch starters or import JSON.
+  Export a Python script to replace selected local operations with your own
+  model-backed agents. [See the mobile layout](docs/images/builder-mobile.png).
+- **[Compare runs](docs/run-comparison.md)** shows how an edit reaches the
+  final handoff. Change a deadline in the prompt, run again and open
+  **Run history → Compare runs** to see each stage side by side.
+- **[Insights](docs/workspace-insights.md)** shows completion rates, latency,
+  failures and reported usage over seven or thirty days. It uses the runs in
+  your workspace and shows how much usage data was available.
+
+### Review a release
+
+Would you widen a 5% checkout rollout if every required check passed?
+Open [Release review](http://127.0.0.1:8000/studio/#review) to inspect a
+synthetic release where the overall error rate moves just 0.019 percentage
+points. For mobile wallets, the rate jumps from 0.50% to 2.40%. Inspect the
+counts, challenge the explanation and compare a new window. The release owner
+keeps the decision.
 
 ![Studio showing a 5% rollout hold, mobile-wallet error rates, and the evidence for the decision](docs/images/studio.png)
 

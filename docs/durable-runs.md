@@ -8,6 +8,8 @@ A Studio workflow continues when you close the tab. Reopen **Workflows** to foll
 python -m aetheragents.studio --database ./studio.sqlite3 --retention-days 30
 ```
 
+Runs created in [Builder](workflow-builder.md) use this same journal. Each run keeps the ID of the exact published version that was selected. Later edits leave queued jobs unchanged. [Compare two runs](run-comparison.md) to trace a change across agents or open [Insights](workspace-insights.md) for workspace totals.
+
 Visit [Studio](http://127.0.0.1:8000/studio/#workflows). The built-in graphs use an offline provider. To add a graph, pass `--workflow-file` pointing to [trusted Python code](workflows.md). The factory runs in the server process and must return a fresh graph each time. Give it the same dependencies, configuration and credentials on every worker.
 
 The CLI defaults to `~/.local/share/aetheragents/studio.sqlite3` for local use or `team.sqlite3` in that directory with `--identities`. For an embedded runtime, pass an explicit path to keep history across restarts.

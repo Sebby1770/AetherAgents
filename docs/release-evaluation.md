@@ -17,7 +17,7 @@ python -m aetheragents.release_eval --gate
 python -m aetheragents.studio
 ```
 
-Open [Studio](http://127.0.0.1:8000/studio/) and inspect the evidence for a
+Open [Release review](http://127.0.0.1:8000/studio/#review) and inspect the evidence for a
 release. Rule 7 uses matching cohorts, a complete window no more than five
 minutes old and at least 1,000 requests in each cohort arm. A rise of at
 least 0.50 percentage points triggers a hold. Comparisons use exact fractions

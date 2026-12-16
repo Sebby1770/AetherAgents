@@ -19,6 +19,14 @@
     <script defer src="./assets/discussion.js"></script>
     <script defer src="./assets/search.js"></script>
     <script defer src="./assets/review.js"></script>
+    <link rel="stylesheet" href="./assets/builder.css" />
+    <link rel="stylesheet" href="./assets/insights.css" />
+    <link rel="stylesheet" href="./assets/compare.css" />
+    <script defer src="./assets/ui.js"></script>
+    <script defer src="./assets/canvas.js"></script>
+    <script defer src="./assets/builder.js"></script>
+    <script defer src="./assets/insights.js"></script>
+    <script defer src="./assets/compare.js"></script>
     <script defer src="./assets/studio.js"></script>
   </head>
   <body>
@@ -115,9 +123,28 @@
         </div>
       </div>
       <div class="sidebar-nav">
-        <p class="group-label">Release desk</p>
+        <p class="group-label">Workspace</p>
+        <nav aria-label="Workspace">
+          <button data-view="builder" class="nav-link active" aria-current="page">
+            <svg class="icon" aria-hidden="true"><use href="#i-topology"></use></svg>Builder
+          </button>
+          <button data-view="workflows" class="nav-link">
+            <svg class="icon" aria-hidden="true"><use href="#i-workflows"></use></svg>Workflows
+          </button>
+          <button data-view="history" class="nav-link">
+            <svg class="icon" aria-hidden="true"><use href="#i-history"></use></svg>Run history
+          </button>
+          <button data-view="insights" class="nav-link">
+            <svg class="icon" aria-hidden="true"><path d="M4 19v-8m5 8V4m6 15V8m5 11v-6" /></svg
+            >Insights
+          </button>
+          <button data-view="agents" class="nav-link">
+            <svg class="icon" aria-hidden="true"><use href="#i-agents"></use></svg>Agent directory
+          </button>
+        </nav>
+        <p class="group-label resources">Release desk</p>
         <nav aria-label="Release desk">
-          <button data-view="review" class="nav-link active" aria-current="page">
+          <button data-view="review" class="nav-link">
             <svg class="icon" aria-hidden="true"><use href="#i-pulse"></use></svg>Release review
           </button>
           <button data-view="inbox" class="nav-link">
@@ -131,18 +158,6 @@
           </button>
           <button data-view="operations" class="nav-link">
             <svg class="icon" aria-hidden="true"><use href="#i-chip"></use></svg>Operations
-          </button>
-        </nav>
-        <p class="group-label resources">Workspace</p>
-        <nav aria-label="Workspace">
-          <button data-view="workflows" class="nav-link">
-            <svg class="icon" aria-hidden="true"><use href="#i-workflows"></use></svg>Workflows
-          </button>
-          <button data-view="history" class="nav-link">
-            <svg class="icon" aria-hidden="true"><use href="#i-history"></use></svg>Run history
-          </button>
-          <button data-view="agents" class="nav-link">
-            <svg class="icon" aria-hidden="true"><use href="#i-agents"></use></svg>Agent directory
           </button>
         </nav>
         <p class="group-label resources">Resources</p>
@@ -184,7 +199,7 @@
           ><span class="crumb-icon"
             ><svg class="icon" aria-hidden="true"><use href="#i-workspace"></use></svg></span
           ><span>Workspace</span><span class="slash" aria-hidden="true">/</span
-          ><strong data-current-view>Release review</strong>
+          ><strong data-current-view>Workflow builder</strong>
         </div>
         <button
           type="button"
@@ -201,7 +216,7 @@
         </div>
       </header>
       <main id="main" tabindex="-1">
-        <div class="intro">
+        <div class="intro" id="page-intro">
           <div>
             <h1 data-page-title>Release review</h1>
             <p data-page-description>Inspect the evidence before expanding a rollout.</p>
@@ -217,6 +232,8 @@
         </div>
         <div id="studio-notice" role="status" hidden></div>
         <noscript>Enable JavaScript to use the workflow studio.</noscript>
+        <section data-panel="builder" aria-label="Visual workflow builder" hidden></section>
+        <section data-panel="insights" aria-label="Workflow insights" hidden></section>
         <section data-panel="review" class="desk" aria-label="Release details" hidden></section>
         <section data-panel="inbox" class="desk" aria-label="Decision queue" hidden></section>
         <section
@@ -250,6 +267,12 @@
             </header>
             <div id="topology" aria-label="Workflow topology"></div>
           </section>
+          <section
+            id="workflow-output"
+            aria-label="Workflow output"
+            class="bd-result"
+            hidden
+          ></section>
           <section class="metrics" aria-label="Workflow metrics">
             <article class="metric agents">
               <div class="metric-head">
