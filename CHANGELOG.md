@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Workflow builder** opens by default in Studio. Compose local text operations
+  on an editable graph, save immutable versions, restore drafts, run a pinned
+  version and copy or download stage output. Release review remains at `#review`.
+- **Portable workflows** support JSON import, Python export and trusted agent
+  bindings in `build_blueprint`. Checkpoints track the definition and revision.
+- **Run comparison** highlights prompt and output changes by stage, including
+  differences in timing, token counts and reported costs.
+- **Workspace insights** reports outcomes and activity over seven or thirty
+  days with usage coverage and links to failed runs.
 - **Release trends** show cumulative error rates, exact interval counts and the
   first threshold crossing with sufficient traffic. Optional time series
   are checked against both arms of the aggregate evidence.

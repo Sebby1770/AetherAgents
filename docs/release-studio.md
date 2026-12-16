@@ -17,7 +17,7 @@ python -m aetheragents.release_eval --gate
 python -m aetheragents.studio --database "$HOME/.local/share/aetheragents/rehearsal.sqlite3"
 ```
 
-Open [Studio](http://127.0.0.1:8000/studio/). The preview is synthetic.
+Open [Release review](http://127.0.0.1:8000/studio/#review). The preview is synthetic.
 The release review has no deployment credentials. All issues go to a local
 SQLite sandbox. Each saved review has a shareable link within its workspace.
 

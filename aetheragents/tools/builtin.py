@@ -14,6 +14,7 @@ from __future__ import annotations
 import ast
 import operator
 import urllib.request
+from collections.abc import Callable
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
@@ -32,7 +33,10 @@ _BINARY_OPS = {
     ast.Mod: operator.mod,
     ast.Pow: operator.pow,
 }
-_UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+_UNARY_OPS: dict[type[ast.unaryop], Callable[[float], float]] = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
 
 
 def _eval_node(node: ast.AST) -> float:

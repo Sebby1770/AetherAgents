@@ -17,6 +17,7 @@ from fastapi import Depends, HTTPException, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import Field
 
+from .blueprint_api import BlueprintStore
 from .core.agent import Agent, AgentResult
 from .core.workflow import GraphEvent, GraphResult, NodeResult, WorkflowGraph
 from .costs import estimate_cost
@@ -28,7 +29,8 @@ from .workspace import Identity, StudioSettings
 
 _logger = logging.getLogger(__name__)
 _POLL = 0.15
-WorkflowCatalog = dict[str, tuple[dict[str, Any], Callable[[], WorkflowGraph]]]
+WorkflowEntry = tuple[dict[str, Any], Callable[[], WorkflowGraph]]
+WorkflowCatalog = dict[str, WorkflowEntry]
 
 
 class CreateRun(StudioRunRequest):
@@ -200,7 +202,9 @@ class RunWorker:
         workflows: WorkflowCatalog,
         timeout_s: float | None,
         reserve: Callable[[], Callable[[], None]],
-    ):
+        blueprints: BlueprintStore | None = None,
+    ) -> None:
+        self.blueprints = blueprints
         self.store = store
         self.workflows = workflows
         self.timeout_s = timeout_s
@@ -208,6 +212,11 @@ class RunWorker:
         self.scheduler: asyncio.Task[None] | None = None
         self.running: dict[str, asyncio.Task[None]] = {}
         self.wakeup = asyncio.Event()
+
+    async def resolve(self, workspace: str, workflow_id: str) -> WorkflowEntry:
+        if self.blueprints and workflow_id.startswith("bp-"):
+            return await asyncio.to_thread(self.blueprints.resolve, workspace, workflow_id)
+        return self.workflows[workflow_id]
 
     def start(self) -> None:
         if self.scheduler is None or self.scheduler.done():
@@ -271,9 +280,6 @@ class RunWorker:
 
     async def _work(self, job: sqlite3.Row) -> None:
         settings = self.store.settings
-        if job["workflow_id"] not in self.workflows:
-            self.store.fail(job, "unavailable", "The workflow is no longer available.")
-            return
 
         async def monitor() -> None:
             while True:
@@ -312,10 +318,14 @@ class RunWorker:
                 self.store.renew(job, relinquish=True)
 
     async def _execute(self, job: sqlite3.Row, settings: StudioSettings) -> None:
-        entry, build = self.workflows[job["workflow_id"]]
+        try:
+            entry, build = await self.resolve(job["workspace"], job["workflow_id"])
+        except KeyError:
+            self.store.fail(job, "unavailable", "The workflow is no longer available.")
+            return
         if digest(entry) != job["catalog_revision"]:
             raise RunConflict("The workflow catalog changed. Start a new run.")
-        demo = entry["source"] == "demo"
+        demo = entry["source"] in {"demo", "blueprint"}
         if demo:
             graph = build()
         else:
@@ -363,9 +373,10 @@ def mount_runs(
     authorize: Callable,
     timeout_s: float | None,
     reserve: Callable[[], Callable[[], None]],
+    blueprints: BlueprintStore,
 ) -> None:
     store = RunStore(settings)
-    worker = RunWorker(store, workflows, timeout_s, reserve)
+    worker = RunWorker(store, workflows, timeout_s, reserve, blueprints)
     viewer = Depends(authorize("viewer"))
     operator = Depends(authorize("operator"))
     admin = Depends(authorize("admin"))
@@ -402,7 +413,7 @@ def mount_runs(
     @app.post(base, status_code=202)
     async def submit(body: CreateRun, person: Identity = operator) -> Any:
         with handled():
-            entry = workflows[body.workflow_id][0]
+            entry, _ = await worker.resolve(person.workspace, body.workflow_id)
             state = await asyncio.to_thread(
                 store.create, person, entry, body.prompt, body.request_key
             )

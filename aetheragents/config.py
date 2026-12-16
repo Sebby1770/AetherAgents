@@ -46,7 +46,7 @@ class Settings(BaseModel):
             data["max_steps"] = int(env["AETHER_MAX_STEPS"])
         if env.get("AETHER_ENABLE_TRACING"):
             data["enable_tracing"] = env["AETHER_ENABLE_TRACING"].lower() in ("1", "true", "yes")
-        return cls(**data)
+        return cls.model_validate(data)
 
 
 @lru_cache(maxsize=1)

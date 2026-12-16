@@ -240,7 +240,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     else:
         name = args.agent or "demo"
 
-        def _reply(messages: object) -> str:
+        def _reply(messages: Sequence[Any]) -> str:
             return f"[{name}] You said: {_last_user_text(messages)}"
 
         def build_demo() -> Agent:

@@ -11,7 +11,7 @@ def check(page: Page, url: str) -> None:
     page.set_default_timeout(7000)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
-    page.goto(url)
+    page.goto(url + "#review")
     dialog = page.get_by_role("dialog")
 
     def click(name: str) -> None:

@@ -263,9 +263,11 @@ def _mount_studio(
     from fastapi.staticfiles import StaticFiles
     from starlette.concurrency import run_in_threadpool
 
+    from .blueprint_api import mount_blueprints
     from .brief import mount_briefs
     from .discussion import mount_discussion
     from .durable import mount_runs
+    from .insights import mount_insights
     from .release_api import mount_reviews
     from .simulation import mount_simulation
     from .workspace import StudioSettings, authorizer
@@ -280,11 +282,13 @@ def _mount_studio(
     entries.extend((_catalog_entry(t), partial(_build_graph, t)) for t in _TEMPLATES)
     workflows = {entry["id"]: (entry, build) for entry, build in entries}
 
-    mount_runs(app, workflows, settings, authorize, timeout_s, reserve)
+    blueprints = mount_blueprints(app, settings, authorize)
+    mount_runs(app, workflows, settings, authorize, timeout_s, reserve, blueprints)
     mount_reviews(app, settings, authorize, timeout_s, reserve)
     mount_discussion(app, settings, authorize)
     mount_simulation(app, settings, authorize)
     mount_briefs(app, settings, authorize)
+    mount_insights(app, settings, authorize)
 
     @app.get("/studio/api/workflows")
     async def catalog(person: Any = viewer) -> dict[str, Any]:
@@ -293,7 +297,8 @@ def _mount_studio(
                 entry
                 for entry, _ in entries
                 if settings.workflow_allowed(person.workspace, entry["id"])
-            ],
+            ]
+            + await run_in_threadpool(blueprints.latest, person.workspace),
             "identity": person.model_dump(),
             "shared": settings.shared,
             "durable": True,

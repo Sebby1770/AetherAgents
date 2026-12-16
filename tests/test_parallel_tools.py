@@ -1,51 +1,49 @@
 """Parallel tool execution within a single agent step."""
 
 import asyncio
-import time
 
 from aetheragents import Agent, MockProvider, tool
 
 
-@tool()
-async def slow_a() -> str:
-    "Slow tool A."
-    await asyncio.sleep(0.05)
-    return "A"
-
-
-@tool()
-async def slow_b() -> str:
-    "Slow tool B."
-    await asyncio.sleep(0.05)
-    return "B"
-
-
 def test_parallel_tools_run_concurrently():
-    provider = MockProvider(
-        [[("slow_a", {}), ("slow_b", {})], "both done"]
-    )
-    agent = Agent(
-        "p",
-        provider,
-        tools=[slow_a, slow_b],
-        parallel_tools=True,
-    )
-    start = time.perf_counter()
+    started: set[str] = set()
+    both_started = asyncio.Event()
+
+    @tool()
+    async def meet(label: str) -> str:
+        """Return only when both invocations are in flight."""
+        started.add(label)
+        if started == {"A", "B"}:
+            both_started.set()
+        # The timeout prevents a hang if the agent regresses to serial dispatch.
+        await asyncio.wait_for(both_started.wait(), timeout=5)
+        return label
+
+    calls = [("meet", {"label": label}) for label in ("A", "B")]
+    provider = MockProvider([calls, "both done"])
+    agent = Agent("p", provider, tools=[meet], parallel_tools=True)
     result = agent.run("go")
-    elapsed = time.perf_counter() - start
-    # Serial would be ~0.10s; parallel should finish closer to 0.05s.
-    assert elapsed < 0.12
     results = [s for s in result.steps if s.type == "tool_result"]
-    assert {s.content for s in results} == {"A", "B"}
+    assert [s.content for s in results] == ["A", "B"]
     assert result.output == "both done"
 
 
 def test_serial_tools_default():
-    provider = MockProvider(
-        [[("slow_a", {}), ("slow_b", {})], "serial done"]
-    )
-    agent = Agent("s", provider, tools=[slow_a, slow_b], parallel_tools=False)
+    events: list[str] = []
+
+    @tool()
+    async def record(label: str) -> str:
+        """Track execution order across an event loop turn."""
+        events.append(f"start {label}")
+        await asyncio.sleep(0)
+        events.append(f"end {label}")
+        return label
+
+    calls = [("record", {"label": label}) for label in ("A", "B")]
+    provider = MockProvider([calls, "serial done"])
+    agent = Agent("s", provider, tools=[record])
     result = agent.run("go")
+    assert events == ["start A", "end A", "start B", "end B"]
     results = [s for s in result.steps if s.type == "tool_result"]
     assert [s.content for s in results] == ["A", "B"]
     assert result.output == "serial done"
