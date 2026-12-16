@@ -46,7 +46,7 @@ class ToolCache:
 
         if wrapped_tool.is_async:
 
-            async def cached(**kwargs: Any) -> Any:
+            async def cached_async(**kwargs: Any) -> Any:
                 key, found, hit = lookup(kwargs)
                 if hit:
                     return found
@@ -55,7 +55,7 @@ class ToolCache:
                     result = await result
                 return remember(key, result)
 
-            func = cached
+            func = cached_async
         else:
 
             def cached(**kwargs: Any) -> Any:
