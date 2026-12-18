@@ -27,6 +27,10 @@
     <script defer src="./assets/builder.js"></script>
     <script defer src="./assets/insights.js"></script>
     <script defer src="./assets/compare.js"></script>
+    <link rel="stylesheet" href="./assets/replay.css" />
+    <link rel="stylesheet" href="./assets/testing.css" />
+    <script defer src="./assets/replay.js"></script>
+    <script defer src="./assets/testing.js"></script>
     <script defer src="./assets/studio.js"></script>
   </head>
   <body>
@@ -131,6 +135,11 @@
           <button data-view="workflows" class="nav-link">
             <svg class="icon" aria-hidden="true"><use href="#i-workflows"></use></svg>Workflows
           </button>
+          <button data-view="tests" class="nav-link">
+            <svg class="icon" aria-hidden="true">
+              <path d="M8 3h8m-6 0v7l-6 9q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8" /></svg
+            >Test lab
+          </button>
           <button data-view="history" class="nav-link">
             <svg class="icon" aria-hidden="true"><use href="#i-history"></use></svg>Run history
           </button>
@@ -233,6 +242,7 @@
         <div id="studio-notice" role="status" hidden></div>
         <noscript>Enable JavaScript to use the workflow studio.</noscript>
         <section data-panel="builder" aria-label="Visual workflow builder" hidden></section>
+        <section data-panel="tests" aria-label="Workflow tests" hidden></section>
         <section data-panel="insights" aria-label="Workflow insights" hidden></section>
         <section data-panel="review" class="desk" aria-label="Release details" hidden></section>
         <section data-panel="inbox" class="desk" aria-label="Decision queue" hidden></section>
@@ -429,6 +439,10 @@
         </div>
         <h2 id="run-title">Run workflow</h2>
         <p class="dialog-sub" data-workflow-name></p>
+        <p id="run-profile-notice" class="bd-profile-note" hidden>
+          This workflow uses server agents. Inputs may be sent to providers, trigger tools and incur
+          charges.
+        </p>
         <label for="run-prompt">Task prompt</label
         ><textarea id="run-prompt" maxlength="4000" rows="5" required></textarea>
         <div class="dialog-actions">

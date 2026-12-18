@@ -140,6 +140,7 @@ def create_app(
     api_key: str | None = None,
     studio: bool = False,
     studio_workflow_file: str | Path | None = None,
+    studio_agent_file: str | Path | None = None,
     studio_factory: str = "build_workflow",
     studio_settings: StudioSettings | None = None,
 ) -> Any:
@@ -156,8 +157,9 @@ def create_app(
     or isolation for mutable state shared by agent instances.
 
     Set ``studio=True`` to serve the bundled workflow console at ``/studio/``.
-    Passing ``studio_workflow_file`` also enables Studio and loads a trusted
-    Python factory. Its API shares this app's auth, deadline and admission limits.
+    Passing ``studio_workflow_file`` or ``studio_agent_file`` also enables Studio
+    and loads trusted Python factories. Its API shares this app's auth,
+    deadline and admission limits.
 
     Run failures return ``{"error": {"type": ..., "message": ...}}`` with an
     appropriate HTTP status. Stream failures emit one terminal ``error`` event;
@@ -322,10 +324,13 @@ def create_app(
 
         return _managed_response(gen(), "text/event-stream", release)
 
-    if studio or studio_workflow_file is not None or studio_settings is not None:
+    if studio or studio_workflow_file is not None or studio_agent_file is not None or studio_settings is not None:
         if studio_settings and studio_settings.shared and agents and api_key is None:
             raise ValueError("Configure a separate api_key for the host agent registry.")
         from .studio import _mount_studio
 
-        _mount_studio(app, authorize, reserve, request_timeout_s, studio_workflow_file, studio_factory, studio_settings)
+        _mount_studio(
+            app, authorize, reserve, request_timeout_s, studio_workflow_file,
+            studio_factory, studio_settings, studio_agent_file,
+        )
     return app

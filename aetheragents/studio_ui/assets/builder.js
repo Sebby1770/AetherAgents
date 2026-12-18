@@ -3,6 +3,11 @@
   "use strict";
   const { el, icon, button, download } = window.StudioUI;
   const operations = {
+    agent: {
+      name: "Server agent",
+      color: "#64dfec",
+      hint: "Configured by your workspace operator.",
+    },
     clean: {
       name: "Clean text",
       color: "#ac94ff",
@@ -111,6 +116,17 @@
         return "Check agent names, IDs and guidance lengths.";
       if (typeof n.operation !== "string" || !Object.hasOwn(operations, n.operation))
         return "Choose a supported operation for each agent.";
+      if (n.operation === "agent") {
+        if (
+          typeof n.profile_id !== "string" ||
+          !/^[a-z][a-z0-9_-]{0,63}$/.test(n.profile_id) ||
+          typeof n.profile_revision !== "string" ||
+          !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(n.profile_revision) ||
+          n.description
+        )
+          return "Choose a server agent with a valid revision and no output note.";
+      } else if (n.profile_id !== undefined || n.profile_revision !== undefined)
+        return "Only server agents can have a profile.";
       const deps = n.depends_on;
       if (
         !Array.isArray(deps) ||
@@ -135,7 +151,15 @@
       !Array.isArray(raw.nodes) ||
       raw.nodes.some(
         (n) =>
-          !allowed(n, ["id", "name", "operation", "description", "depends_on"]) ||
+          !allowed(n, [
+            "id",
+            "name",
+            "operation",
+            "description",
+            "depends_on",
+            "profile_id",
+            "profile_revision",
+          ]) ||
           (n.depends_on !== undefined && !Array.isArray(n.depends_on)),
       )
     )
@@ -156,12 +180,19 @@
         id: n.id,
         name: n.name,
         operation: n.operation,
+        ...(n.profile_id !== undefined ? { profile_id: n.profile_id } : {}),
+        ...(n.profile_revision !== undefined ? { profile_revision: n.profile_revision } : {}),
         description: n.description ?? "",
         depends_on: [...(n.depends_on ?? [])],
       })),
     };
   }
   function create(host) {
+    const localOps = Object.entries(operations).filter(([id]) => id !== "agent");
+    const profileFor = (n) =>
+      host.profiles.find((p) => p.id === n.profile_id && p.revision === n.profile_revision);
+    const needsProfile = (def) => def.nodes.some((n) => n.operation === "agent");
+    const missing = (def) => def.nodes.find((n) => n.operation === "agent" && !profileFor(n));
     const root = document.querySelector('[data-panel="builder"]');
     const dialog = el("dialog", "bd-dialog");
     document.body.append(dialog);
@@ -205,6 +236,14 @@
     const saveButton = button("Save version", () => save(), "button secondary", "save");
     const runButton = button("Save & run", () => runDialog(), "button primary", "run");
     const historyButton = button("Version history", versions, "button secondary", "history", true);
+    const testButton = button(
+      "Test workflow",
+      testDialog,
+      "button secondary bd-test",
+      "flask",
+      true,
+    );
+    testButton.append(el("span", "", "Test"));
     const exportButton = button("Export workflow", exportDialog, "button secondary", "code", true);
     const top = el(
       "header",
@@ -220,6 +259,7 @@
         "bd-actions",
         historyButton,
         exportButton,
+        testButton,
         host.canOperate() ? saveButton : null,
         host.canOperate() ? runButton : null,
       ),
@@ -270,6 +310,8 @@
       const dirty = !base || !eq();
       historyButton.hidden = !base;
       historyButton.disabled = saving;
+      testButton.hidden = !host.canOperate() && (!base || !eq());
+      testButton.disabled = saving;
       saveButton.disabled = saving || !dirty;
       runButton.replaceChildren(icon("run"), dirty ? "Save & run" : "Run workflow");
       runButton.disabled = saving || host.busy();
@@ -293,7 +335,11 @@
           "",
           icon("check"),
           host.canOperate()
-            ? "Offline operations · No API key needed"
+            ? needsProfile(state)
+              ? missing(state)
+                ? "Unavailable profile · Select a replacement"
+                : "Server agents · Provider charges may apply"
+              : "Offline operations · No API key needed"
             : "View only · Export a copy to keep edits",
         ),
       );
@@ -363,7 +409,7 @@
       tab = "agent";
       render(true);
     }
-    function createNode(op, copy = null) {
+    function createNode(op, copy = null, profile = null) {
       if (state.nodes.length >= 12) {
         inform("Maximum of 12 agents per workflow.");
         return;
@@ -372,6 +418,12 @@
       const n = copy
         ? { ...clone(copy), id, name: (copy.name + " copy").slice(0, 80) }
         : node(id, operations[op].name, op, [selected]);
+      if (profile)
+        Object.assign(n, {
+          profile_id: profile.id,
+          profile_revision: profile.revision,
+          name: profile.name,
+        });
       checkpoint();
       state.nodes.push(n);
       selected = id;
@@ -384,7 +436,7 @@
         return;
       }
       const grid = el("div", "bd-options");
-      for (const [key, op] of Object.entries(operations)) {
+      for (const [key, op] of localOps) {
         const option = button(
           op.name,
           () => {
@@ -399,6 +451,47 @@
         );
         grid.append(option);
       }
+      const agents = el("div", "bd-options");
+      for (const p of host.profiles) {
+        const option = button(
+          p.name,
+          () => {
+            dialog.close();
+            createNode("agent", null, p);
+          },
+          "bd-option",
+        );
+        option.replaceChildren(
+          glyph({ operation: "agent" }),
+          el(
+            "span",
+            "",
+            el("strong", "", p.name + " · " + p.revision),
+            el("small", "", p.description),
+          ),
+        );
+        agents.append(option);
+      }
+      const help = el(
+        "details",
+        "bd-profile-help",
+        el("summary", "", "Connect a Python agent"),
+        el(
+          "p",
+          "",
+          "A workspace operator can supply a trusted Python file when starting Studio. From the repository, try this offline example.",
+        ),
+        el(
+          "pre",
+          "bd-code",
+          "python -m aetheragents.studio --agent-file examples/studio_agents.py",
+        ),
+        el(
+          "p",
+          "",
+          "Only load files you trust. Python profiles can use tools and paid providers. Keep credentials on the server.",
+        ),
+      );
       modal(
         "Add an agent",
         el(
@@ -409,6 +502,9 @@
             ". You can change its inputs later.",
         ),
         grid,
+        el("h3", "bd-profiles", "Server agents"),
+        host.profileError ? el("p", "bd-error", host.profileError) : null,
+        agents.childElementCount ? agents : help,
       );
     }
     function remove() {
@@ -528,11 +624,43 @@
         );
       } else {
         const choose = el("select", "bd-input");
-        for (const [id, item] of Object.entries(operations)) choose.add(new Option(item.name, id));
-        choose.value = n.operation;
+        choose.setAttribute("aria-label", "Operation");
+        for (const [id, item] of localOps) choose.add(new Option(item.name, id));
+        const group = el("optgroup", "");
+        group.label = "Server agents";
+        for (const p of host.profiles)
+          group.append(new Option(p.name + " · " + p.revision, "agent:" + p.id));
+        const profile = profileFor(n);
+        if (n.operation === "agent" && !profile) {
+          const unavailable = new Option(
+            n.profile_id + " · " + n.profile_revision + " unavailable",
+            "unavailable",
+          );
+          unavailable.disabled = true;
+          group.append(unavailable);
+        }
+        if (group.childElementCount) choose.append(group);
+        choose.value =
+          n.operation === "agent"
+            ? profile
+              ? "agent:" + n.profile_id
+              : "unavailable"
+            : n.operation;
         choose.onchange = () => {
+          const p = host.profiles.find((p) => "agent:" + p.id === choose.value);
           checkpoint();
-          n.operation = choose.value;
+          if (p)
+            Object.assign(n, {
+              operation: "agent",
+              profile_id: p.id,
+              profile_revision: p.revision,
+              description: "",
+            });
+          else {
+            n.operation = choose.value;
+            delete n.profile_id;
+            delete n.profile_revision;
+          }
           render();
           inspector.querySelector("select")?.focus({ preventScroll: true });
         };
@@ -556,9 +684,23 @@
             drop,
           ),
           edit(n, "name", "Agent name", 80),
-          field("Operation", choose, op.hint),
+          field(
+            "Operation",
+            choose,
+            n.operation === "agent"
+              ? profile?.description ||
+                  "This revision is unavailable. Choose a replacement before running."
+              : op.hint,
+          ),
           sourceList(n),
-          edit(n, "description", "Output note", 500, "Append guidance to this output…", 3),
+          n.operation === "agent"
+            ? el(
+                "p",
+                "bd-profile-note",
+                icon("agent"),
+                "Uses a server profile. This step can call providers and tools.",
+              )
+            : edit(n, "description", "Output note", 500, "Append guidance to this output…", 3),
         );
       }
       body.append(
@@ -576,7 +718,7 @@
       const heading = el("h2", "", title);
       heading.id = "bd-dialog-heading";
       dialog.setAttribute("aria-labelledby", heading.id);
-      dialog.replaceChildren(el("header", "detail-head", heading, close), ...items);
+      dialog.replaceChildren(el("header", "detail-head", heading, close), ...items.filter(Boolean));
       if (!dialog.open) dialog.showModal();
       dialog.scrollTop = 0;
     }
@@ -717,10 +859,14 @@
       // Encode user-authored fields as a JSON string literal, never as executable code.
       const python = [
         "import json",
-        "from aetheragents.blueprints import build_blueprint",
+        ...(needsProfile(state)
+          ? ["import sys", "from aetheragents.agent_profiles import load_agent_profiles"]
+          : ["from aetheragents.blueprints import build_blueprint"]),
         "",
         "definition = json.loads(" + JSON.stringify(json) + ")",
-        "graph = build_blueprint(definition)",
+        needsProfile(state)
+          ? "graph = load_agent_profiles(sys.argv[1]).build(definition)"
+          : "graph = build_blueprint(definition)",
         'result = graph.run(definition["prompt"] or "Enter your text")',
         "print(result.outputs)",
         "",
@@ -748,7 +894,9 @@
         code.textContent = asPython ? python : json;
         copy.textContent = "Copy";
         hint.textContent = asPython
-          ? "Run this script with the matching AetherAgents package installed."
+          ? needsProfile(state)
+            ? "Pass a trusted profile file as the first argument. It runs Python code and may call providers."
+            : "Run this script with the matching AetherAgents package installed."
           : "Import this definition into any Studio workspace. It includes the sample input.";
         buttons.firstChild.setAttribute("aria-pressed", !asPython);
         buttons.lastChild.setAttribute("aria-pressed", asPython);
@@ -806,12 +954,45 @@
         if (!disposed) list.textContent = error.message;
       }
     }
+    function testDialog() {
+      if (base && eq()) {
+        host.test(base);
+        return;
+      }
+      modal(
+        "Save before testing",
+        el(
+          "p",
+          "",
+          "Tests run against a saved version. The workflow and sample input will be visible in your workspace.",
+        ),
+        el(
+          "div",
+          "dialog-actions",
+          cancel(),
+          button(
+            "Save & open tests",
+            async () => {
+              dialog.close();
+              const entry = await save();
+              if (entry && !disposed) host.test(entry);
+            },
+            "button primary",
+            "flask",
+          ),
+        ),
+      );
+    }
     async function save() {
       if (disposed || saving || !host.canOperate()) return null;
       if (base && eq()) return base;
       const issue = validate(state);
       if (issue) {
         report(issue);
+        return null;
+      }
+      if (missing(state)) {
+        report("Replace unavailable agent profiles before saving.");
         return null;
       }
       saveKey ??= uuid();
@@ -851,7 +1032,9 @@
     }
     function runDialog(pinned = null) {
       if (!host.canOperate() || host.busy()) return;
-      const issue = validate(pinned || state);
+      const issue = missing(pinned || state)
+        ? "This workflow needs an unavailable server agent. Check the selected profile and revision."
+        : validate(pinned || state);
       if (issue) {
         report(issue);
         return;
@@ -894,6 +1077,13 @@
                 (pinned || base).version +
                 ". This run keeps its own copy of the prompt.",
         ),
+        needsProfile(pinned || state)
+          ? el(
+              "p",
+              "bd-profile-note",
+              "This run uses server agents. Inputs may be sent to providers, trigger tools and incur charges.",
+            )
+          : null,
         form,
       );
       input.focus();
@@ -924,6 +1114,8 @@
     load(first || templates[0], first || null, !first);
     return {
       refresh,
+      draft: () => clone(state),
+      saveDraft: save,
       open(entry) {
         if (entry.id !== base?.id) {
           const newest = host.library().find((w) => w.blueprint_id === entry.blueprint_id);

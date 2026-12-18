@@ -2,6 +2,8 @@
 
 A Studio workflow continues when you close the tab. Reopen **Workflows** to follow your latest active run, or open **Run history** to inspect another run in your workspace. A finished run has an **Execution timeline** and a JSON download. **Cancel run** is a separate action that stops the server job.
 
+Use [Replay run](run-replay.md) to step through a terminal recording. [Test lab](workflow-tests.md) uses the same journal to verify outputs and compare versions. Deleting or expiring a run also removes reports that depend on that run. Saved test inputs and expectations have their own lifetime.
+
 ## Start a local runtime
 
 ```sh

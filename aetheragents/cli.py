@@ -47,7 +47,13 @@ def _load_factory(path: str, factory: str) -> Callable[[], Any]:
     try:
         sys.modules[spec.name] = module
         sys.path.insert(0, str(file_path.parent))
-        spec.loader.exec_module(module)
+        if file_path.suffix == ".py":
+            # A same-size edit within one second can hit stale timestamp-based
+            # bytecode. Always execute the current trusted factory source.
+            source = compile(file_path.read_bytes(), str(file_path), "exec", dont_inherit=True)
+            exec(source, module.__dict__)
+        else:
+            spec.loader.exec_module(module)
     except BaseException:
         if previous is None:
             sys.modules.pop(spec.name, None)
