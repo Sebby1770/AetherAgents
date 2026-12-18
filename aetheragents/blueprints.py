@@ -1,6 +1,6 @@
 """Compile a Studio definition into a WorkflowGraph, offline by default.
 
-Blueprints describe text operations, never Python factories, tools or model credentials.
+Blueprints describe text operations and pinned public profile references.
 Only trusted Python callers can bind agents outside the portable definition.
 """
 
@@ -34,14 +34,31 @@ _STOP = frozenset(
 )
 
 
-class BlueprintNode(BaseModel):
+class _Node(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
     id: NodeId
     name: str = Field(min_length=1, max_length=80)
+
+
+class BlueprintNode(_Node):
     operation: Operation
     description: str = Field(default="", max_length=500)
     depends_on: list[NodeId] = Field(default_factory=list, max_length=6)
+
+
+ProfileId = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+ProfileRevision = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$")]
+
+
+class AgentNode(_Node):
+    """A pinned reference to a profile configured by the host."""
+
+    operation: Literal["agent"]
+    description: Literal[""] = ""
+    depends_on: list[NodeId] = Field(default_factory=list, max_length=6)
+    profile_id: ProfileId
+    profile_revision: ProfileRevision
 
 
 class Blueprint(BaseModel):
@@ -52,7 +69,8 @@ class Blueprint(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     description: str = Field(default="", max_length=400)
     prompt: str = Field(default="", max_length=4000)
-    nodes: list[BlueprintNode] = Field(min_length=1, max_length=12)
+    # A discriminated union would echo unknown operation values in API validation errors.
+    nodes: list[BlueprintNode | AgentNode] = Field(min_length=1, max_length=12)
 
     @model_validator(mode="after")
     def validate_edges(self) -> Blueprint:
@@ -146,7 +164,12 @@ class _BlueprintGraph(WorkflowGraph):
         registry: dict[str, Agent] = {}
         nodes = []
         for node in definition.nodes:
-            agent = bindings[node.id] if node.id in bindings else _agent(node)
+            if node.id in bindings:
+                agent = bindings[node.id]
+            elif isinstance(node, AgentNode):
+                raise ValueError(f"Profile node {node.id!r} requires a trusted Agent binding.")
+            else:
+                agent = _agent(node)
             if not isinstance(agent.name, str) or not agent.name.strip():
                 raise ValueError(f"Agent for {node.id!r} needs a nonblank name.")
             # WorkflowGraph schedules by agent name. Register a shared instance
@@ -184,8 +207,9 @@ def build_blueprint(
 
     Python callers can replace selected operations by mapping node IDs to
     trusted Agent instances. Set a nonblank revision and advance it whenever
-    their behavior changes. Replacements receive the same prompt as the local
-    operation, but control their own output limits and receive no output note.
+    their behavior changes. Profile nodes always require a trusted binding.
+    Replacements receive the same inputs as local operations. They control
+    their own output limits and receive no output note.
     """
     blueprint = Blueprint.model_validate(definition)
     if agents is not None and not isinstance(agents, Mapping):

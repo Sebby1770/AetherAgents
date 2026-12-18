@@ -45,14 +45,38 @@ you read, copy or download the digest and inspect any intermediate result.
 
 - **[Builder](docs/workflow-builder.md)** lets you add agents, connect inputs
   and save versions. Select the workflow name to switch starters or import JSON.
-  Export a Python script to replace selected local operations with your own
-  model-backed agents. [See the mobile layout](docs/images/builder-mobile.png).
+  [See the mobile layout](docs/images/builder-mobile.png).
+- **[Server agents](docs/agent-profiles.md)** let you connect your own Python
+  agents in Builder. The host controls which agents are available and keeps
+  provider credentials on the server. To try an offline agent from this
+  checkout, start Studio with `--agent-file examples/studio_agents.py`.
 - **[Compare runs](docs/run-comparison.md)** shows how an edit reaches the
   final handoff. Change a deadline in the prompt, run again and open
   **Run history → Compare runs** to see each stage side by side.
 - **[Insights](docs/workspace-insights.md)** shows completion rates, latency,
   failures and reported usage over seven or thirty days. It uses the runs in
   your workspace and shows how much usage data was available.
+
+### Catch a workflow regression
+
+In **Meeting digest**, select **Test workflow** (the flask button), save the
+workflow if prompted, and run the three suggested cases. The first version
+should pass all five checks.
+
+1. Open **Edit workflow**. Select **Action list** and change **Operation**
+   from **Checklist** to **Clean text**.
+2. Select **Test workflow → Save & open tests** and run the same suite.
+   **Remove duplicates** now fails. The new operation keeps both copies.
+3. Choose **Compare outputs** to inspect the change or **Replay run** to
+   jump to the step that produced it. Replay reads recorded events and
+   makes no new provider calls.
+
+![Studio replay showing two parallel branches in the Release plan workflow](docs/images/run-replay.png)
+
+[Build your own test suite](docs/workflow-tests.md) from a recorded run,
+share a report with your workspace or run exported tests in CI with
+`python -m aetheragents.workflow_tests workflow.json tests.json`.
+The [replay guide](docs/run-replay.md) explains the timeline and controls.
 
 ### Review a release
 

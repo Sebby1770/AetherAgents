@@ -4,6 +4,10 @@
   const paths = {
     builder: "M3 3h7v7H3zM14 14h7v7h-7zM14 6h7m-3.5-3.5v7M6 14v4h4",
     insights: "M4 19V9m6 10V4m6 15v-6m5 6H2",
+    flask: "M8 3h8m-6 0v7l-6 9q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8",
+    agent:
+      "M5 6h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V8q0-2 2-2ZM12 6V2M8 11v2m8-2v2m-6 3h4M1 11v4m22-4v4",
+    stop: "M5 5h14v14H5Z",
     plus: "M12 5v14M5 12h14",
     minus: "M5 12h14",
     dotmenu: "M5 12h.1m6.9 0h.1m6.9 0h.1",

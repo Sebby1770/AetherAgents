@@ -10,6 +10,7 @@
   const promptLimit = 4000;
   const views = {
     builder: ["Workflow builder", "Design, version and run an offline agent workflow."],
+    tests: ["Test lab", "Run test cases and compare workflow versions."],
     insights: [
       "Workflow insights",
       "Explore outcomes, processing time and usage across this workspace.",
@@ -57,6 +58,7 @@
   let submitting = false;
   let historyRequest = 0;
   let builder = null,
+    testing = null,
     insights = null;
   const savedVersions = new Map();
   const compare = (selected) => window.RunCompare.open({ runs: recentRuns(), selected, workflows });
@@ -106,16 +108,21 @@
     renderDirectory();
     renderWorkflow();
   }
-  function connectTools() {
+  function connectTools(profiles, profileError) {
     builder?.destroy();
+    testing?.destroy();
     insights?.destroy();
     savedVersions.clear();
     compareButton.disabled = false;
+    const library = () => workflows.filter((w) => w.blueprint_id);
     builder = window.StudioBuilder.create({
+      profiles,
+      profileError,
+      test: (entry) => selectView("tests/" + entry.id),
       canOperate,
       busy: () => Boolean(active || submitting),
       api: workspaceRequest,
-      library: () => workflows.filter((w) => w.blueprint_id),
+      library,
       published,
       start(entry, prompt) {
         if (active || submitting) {
@@ -128,6 +135,30 @@
         executeRun(prompt);
       },
     });
+    testing = window.WorkflowTests.create({
+      library,
+      canOperate,
+      api: workspaceRequest,
+      edit(entry) {
+        selectView("builder");
+        if (entry) builder.open(entry);
+      },
+      refreshRuns: () => restoreRuns(),
+      replay: (record, flow, id) => replay(fromServer(record), flow, id),
+      compare: (a, b, versions, initialStage) =>
+        window.RunCompare.open({
+          runs: [fromServer(a), fromServer(b)],
+          selected: fromServer(b),
+          workflows: versions,
+          initialStage,
+        }),
+      saveDraft: () => builder.saveDraft(),
+      draft: () => builder.draft(),
+      remember(entry) {
+        savedVersions.set(entry.id, entry);
+      },
+    });
+    if (view === "tests") testing?.show(location.hash.slice(1).split("/").slice(1).join("/"));
     insights = window.StudioInsights.create({
       api: workspaceRequest,
       selectView,
@@ -301,7 +332,7 @@
     const route = name.split("/")[0];
     view = Object.hasOwn(views, route) ? route : "builder";
     const isDesk = ["review", "inbox", "evaluation", "operations"].includes(view);
-    const standalone = ["builder", "insights"].includes(view);
+    const standalone = ["builder", "insights", "tests"].includes(view);
     $("#page-intro").hidden = standalone;
     $("#workflow-actions").hidden = isDesk || standalone;
     compareButton.hidden = view !== "history";
@@ -327,6 +358,7 @@
       window.ReviewDesk.show(view, name);
       if (view === "insights") insights?.show();
       else insights?.hide();
+      if (view === "tests") testing?.show(name.split("/").slice(1).join("/"));
       if (view === "builder") builder?.refresh();
     }
     const drawerWasOpen = document.body.classList.contains("nav-open");
@@ -441,6 +473,27 @@
         el("h2", "", icon("check"), "Workflow output"),
         tabs,
         el("div", "", copy, save),
+        run.durable
+          ? el(
+              "div",
+              "",
+              button("Replay run", () => replay(run, flow, tabs.value), "small-button", "history"),
+              canOperate()
+                ? button(
+                    "Create test",
+                    () => {
+                      if (testing.busy()) {
+                        notice("Wait for the current test to finish.");
+                        return;
+                      }
+                      selectView("tests/capture/" + run.id);
+                    },
+                    "small-button",
+                    "flask",
+                  )
+                : null,
+            )
+          : null,
       ),
       text,
     );
@@ -638,6 +691,28 @@
     showDetail(n.name, parts);
   }
 
+  async function readRunEvents(id, signal, onEvent) {
+    const person = identity;
+    const response = await runtimeFetch("./api/runs/" + encodeURIComponent(id) + "/events", {
+      signal,
+      cache: "no-store",
+    });
+    if (signal.aborted || person !== identity) return;
+    if (response.status === 401) {
+      askForKey();
+      return;
+    }
+    if (!response.ok) throw new Error(await responseError(response));
+    await readEvents(response, (event) => person !== identity || signal.aborted || onEvent(event));
+  }
+  function replay(run, workflow, initialStage) {
+    window.RunReplay.open({
+      run,
+      workflow,
+      initialStage,
+      loadEvents: (signal, onEvent) => readRunEvents(run.id, signal, onEvent),
+    });
+  }
   function executionTimeline(run, workflow) {
     const panel = make("details", "run-timeline");
     panel.append(make("summary", "", "Execution timeline"));
@@ -654,17 +729,7 @@
       const signal = controller.signal;
       list.replaceChildren();
       try {
-        const response = await runtimeFetch(`./api/runs/${run.id}/events`, {
-          signal,
-          cache: "no-store",
-        });
-        if (person !== identity || signal.aborted) return;
-        if (response.status === 401) {
-          askForKey();
-          return;
-        }
-        if (!response.ok) throw new Error(await responseError(response));
-        await readEvents(response, (event) => {
+        await readRunEvents(run.id, signal, (event) => {
           if (person !== identity || !panel.isConnected) return true;
           const name = workflow?.nodes.find((n) => n.id === event.node_id)?.name || event.node_id;
           const label = event.type.replace("node_", "").replaceAll("_", " ");
@@ -691,6 +756,8 @@
     if (run.sample) meta.append(make("span", "sample-label", "Example run"));
     else meta.append(make("span", "", `${shortTime(run.started)} · ${elapsed(run.duration)}`));
     const parts = [meta, section("Task prompt", run.prompt)];
+    if (run.durable && !running(run))
+      meta.append(control("Replay run", () => replay(run, w), "detail-action", "history"));
     if (run.sample)
       parts.push(
         section(
@@ -709,6 +776,23 @@
       parts.push(section(`${name} · ${executionLabel(snapshot)}`, text, Boolean(snapshot.output)));
     }
     if (run.durable) {
+      if (
+        canOperate() &&
+        run.status === "completed" &&
+        /^bp-[a-f0-9]{32}-v\d+$/.test(run.workflowId)
+      ) {
+        const create = control(
+          "Create test",
+          () => {
+            $("#detail-dialog").close();
+            selectView("tests/capture/" + run.id);
+          },
+          "detail-action",
+          "flask",
+        );
+        create.disabled = testing?.busy() ?? true;
+        meta.append(create);
+      }
       parts.push(section("Run ID", run.id));
       if (running(run) && w && active?.run.id !== run.id) {
         const follow = make("button", "detail-action", "Follow run");
@@ -750,6 +834,7 @@
   function openRunDialog(prompt) {
     const w = currentWorkflow();
     if (!w || active || submitting || !canOperate()) return;
+    $("#run-profile-notice").hidden = !w.nodes.some((node) => node.operation === "agent");
     $("#run-prompt").value = typeof prompt === "string" ? prompt : w.prompt;
     $("#run-prompt").setCustomValidity("");
     $("#run-dialog").showModal();
@@ -917,6 +1002,9 @@
     detachRun();
     compareButton.disabled = true;
     window.RunCompare.lock();
+    window.RunReplay.lock();
+    testing?.destroy();
+    testing = null;
     builder?.destroy();
     builder = null;
     insights?.destroy();
@@ -1123,7 +1211,16 @@
         selectView,
         notice,
       });
-      connectTools();
+      let profiles = [],
+        profileError = "";
+      try {
+        profiles = (await workspaceRequest("agent-profiles", { signal: catalogRequest.signal }))
+          .profiles;
+      } catch (error) {
+        if (!ready) return;
+        profileError = error.message;
+      }
+      connectTools(profiles, profileError);
       window.WorkspaceSearch.connect({ entries: searchEntries, selectView });
       window.ReviewDesk.show(view, location.hash.slice(1));
       setText("[data-runtime-status]", shared ? identity.role : "Local runtime");

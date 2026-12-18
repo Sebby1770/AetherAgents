@@ -80,7 +80,7 @@ jobs:
       - name: Run Studio in a desktop and mobile browser
         working-directory: ${{ runner.temp }}
         run: |
-          /tmp/aether-core/bin/python -m aetheragents.studio --port 8765 --database "$RUNNER_TEMP/studio.sqlite3" &
+          /tmp/aether-core/bin/python -m aetheragents.studio --port 8765 --database "$RUNNER_TEMP/studio.sqlite3" --agent-file "$GITHUB_WORKSPACE/examples/studio_agents.py" &
           studio_pid=$!
           trap 'kill "$studio_pid"' EXIT
           curl --silent --show-error --fail --retry-connrefused --retry 12 --retry-delay 1 \
@@ -89,4 +89,7 @@ jobs:
           /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_release.py" http://127.0.0.1:8765/studio/
           /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_studio.py" http://127.0.0.1:8765/studio/
           /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_compare.py" http://127.0.0.1:8765/studio/
+          /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_replay.py" http://127.0.0.1:8765/studio/
           /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_builder.py" http://127.0.0.1:8765/studio/
+          /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_lab.py" http://127.0.0.1:8765/studio/
+          /tmp/aether-core/bin/python "$GITHUB_WORKSPACE/tests/browser/check_profiles.py" http://127.0.0.1:8765/studio/

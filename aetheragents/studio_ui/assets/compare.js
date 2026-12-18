@@ -162,7 +162,7 @@
     dialog?.remove();
     dialog = null;
   }
-  function open({ runs, selected, workflows = [] }) {
+  function open({ runs, selected, workflows = [], initialStage }) {
     lock();
     const modal = (dialog = el("dialog", "cmp-dialog"));
     const title = el("h2", "", "Compare runs");
@@ -290,7 +290,7 @@
     switchSide("both");
 
     let entries = [],
-      current,
+      current = initialStage,
       filter = "all",
       peak;
     for (const [id, label] of [

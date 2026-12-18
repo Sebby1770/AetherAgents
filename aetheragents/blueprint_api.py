@@ -13,9 +13,10 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .blueprints import ENGINE_REVISION, Blueprint, build_blueprint
+from .agent_profiles import ProfileCatalog
+from .blueprints import ENGINE_REVISION, AgentNode, Blueprint
 from .core.workflow import WorkflowGraph
-from .runstore import digest
+from .runstore import RunConflict, digest
 from .workspace import Identity, StudioSettings
 
 _SCHEMA = """
@@ -61,16 +62,29 @@ def _entry(row: sqlite3.Row) -> dict[str, Any]:
 
 
 class BlueprintStore:
-    def __init__(self, settings: StudioSettings) -> None:
+    def __init__(self, settings: StudioSettings, profiles: ProfileCatalog | None = None) -> None:
         self.settings = settings
+        self._empty = ProfileCatalog()
+        self._profiles = profiles or self._empty
+        if any(
+            settings.redact(value) != value
+            for profile in self._profiles.metadata()
+            for value in profile.values()
+        ):
+            raise ValueError("Remove sensitive values from public agent profile metadata.")
         with settings.connect() as db:
             db.executescript(_SCHEMA)
+
+    def profiles(self, workspace: str) -> ProfileCatalog:
+        return self._profiles if workspace == self.settings.workflow_workspace else self._empty
 
     def publish(self, person: Identity, request: PublishRequest) -> dict[str, Any]:
         definition = request.definition
         values = [definition.name, definition.description, definition.prompt]
         for node in definition.nodes:
             values.extend((node.id, node.name, node.description))
+            if isinstance(node, AgentNode):
+                values.extend((node.profile_id, node.profile_revision))
         # Redacting an identifier could break its edges. Reject sensitive input
         # instead of persisting it or silently changing what the operator tested.
         if any(self.settings.redact(value) != value for value in values):
@@ -90,6 +104,11 @@ class BlueprintStore:
                 if prior["signature"] != signature:
                     raise HTTPException(409, "This request key belongs to different inputs.")
                 return _entry(prior)
+
+            try:
+                self.profiles(scope).require(definition)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
 
             key = request.blueprint_id or uuid4().hex
             if request.blueprint_id:
@@ -160,14 +179,26 @@ class BlueprintStore:
             ).fetchone()
         if not row:
             raise KeyError(workflow_id)
-        return _entry(row), partial(build_blueprint, json.loads(row["definition"]))
+        definition = Blueprint.model_validate_json(row["definition"])
+        profiles = self.profiles(workspace)
+        try:
+            profiles.require(definition)
+        except ValueError as exc:
+            raise RunConflict(str(exc)) from exc
+        return _entry(row), partial(profiles.build, definition.model_dump())
 
 
-def mount_blueprints(app: Any, settings: StudioSettings, authorize: Callable) -> BlueprintStore:
-    store = BlueprintStore(settings)
+def mount_blueprints(
+    app: Any, settings: StudioSettings, authorize: Callable, profiles: ProfileCatalog | None = None
+) -> BlueprintStore:
+    store = BlueprintStore(settings, profiles)
     router = APIRouter(prefix="/studio/api/blueprints")
     operator = Depends(authorize("operator"))
     viewer = Depends(authorize("viewer"))
+
+    @app.get("/studio/api/agent-profiles")
+    def agent_profiles(person: Identity = viewer) -> dict:
+        return {"profiles": store.profiles(person.workspace).metadata()}
 
     @router.post("", status_code=201)
     def publish(request: PublishRequest, person: Identity = operator) -> dict:

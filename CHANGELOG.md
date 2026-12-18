@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Studio Test lab** saves versioned input cases and checks agent outputs
+  against recorded runs. Compare with a baseline, inspect regressions, copy
+  report links or create a test from a completed run. The Python SDK and
+  command line also support portable suites.
+- **Execution replay** shows concurrent stages, their inputs and recorded
+  outputs, including recovery attempts and cancellations. Test reports open
+  replay and comparison on the checked stage.
+- **Server agents** let operators use registered Python agents in Builder.
+  Workflows pin profile revisions. The host manages provider configuration
+  and accounts for usage in mixed workflows.
 - **Workflow builder** opens by default in Studio. Compose local text operations
   on an editable graph, save immutable versions, restore drafts, run a pinned
   version and copy or download stage output. Release review remains at `#review`.
@@ -70,6 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failure states, side-effect idempotency and recovery limitations.
 
 ### Fixed
+
+- Reload trusted Python factories from current source after same-size edits within a single second.
 - Tool schemas now derive from Pydantic argument models, preserving nested types,
   nullable required parameters, enums and constraints. Execution validates
   arguments before invoking user code, including cached and timed tool paths.

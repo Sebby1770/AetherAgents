@@ -257,12 +257,14 @@ def _mount_studio(
     workflow_file: str | Path | None,
     factory: str,
     settings: StudioSettings | None,
+    agent_file: str | Path | None = None,
 ) -> None:
     from fastapi import Depends, HTTPException
     from fastapi.responses import StreamingResponse
     from fastapi.staticfiles import StaticFiles
     from starlette.concurrency import run_in_threadpool
 
+    from .agent_profiles import load_agent_profiles
     from .blueprint_api import mount_blueprints
     from .brief import mount_briefs
     from .discussion import mount_discussion
@@ -270,6 +272,7 @@ def _mount_studio(
     from .insights import mount_insights
     from .release_api import mount_reviews
     from .simulation import mount_simulation
+    from .test_lab import mount_test_lab
     from .workspace import StudioSettings, authorizer
 
     settings = settings or StudioSettings()
@@ -282,13 +285,15 @@ def _mount_studio(
     entries.extend((_catalog_entry(t), partial(_build_graph, t)) for t in _TEMPLATES)
     workflows = {entry["id"]: (entry, build) for entry, build in entries}
 
-    blueprints = mount_blueprints(app, settings, authorize)
+    profiles = load_agent_profiles(agent_file) if agent_file is not None else None
+    blueprints = mount_blueprints(app, settings, authorize, profiles)
     mount_runs(app, workflows, settings, authorize, timeout_s, reserve, blueprints)
     mount_reviews(app, settings, authorize, timeout_s, reserve)
     mount_discussion(app, settings, authorize)
     mount_simulation(app, settings, authorize)
     mount_briefs(app, settings, authorize)
     mount_insights(app, settings, authorize)
+    mount_test_lab(app, settings, authorize)
 
     @app.get("/studio/api/workflows")
     async def catalog(person: Any = viewer) -> dict[str, Any]:
@@ -382,9 +387,10 @@ def create_studio_app(
     workflow_file: str | Path | None = None,
     *,
     factory: str = "build_workflow",
+    agent_file: str | Path | None = None,
     settings: StudioSettings | None = None,
 ) -> Any:
-    """Serve the offline demos and optionally a trusted local Python workflow."""
+    """Serve offline demos and optionally a trusted Python workflow and agent profiles."""
     from fastapi.responses import RedirectResponse
 
     app = create_app(
@@ -394,6 +400,7 @@ def create_studio_app(
         request_timeout_s=30,
         studio_workflow_file=workflow_file,
         studio_factory=factory,
+        studio_agent_file=agent_file,
         studio_settings=settings,
     )
 
@@ -416,6 +423,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--workflow-file", help="Trusted Python file containing a WorkflowGraph factory"
     )
     parser.add_argument("--factory", help="Workflow factory name (default: build_workflow)")
+    parser.add_argument(
+        "--agent-file", type=Path, help="Trusted Python file defining build_profiles() for Builder"
+    )
     parser.add_argument("--database", type=Path, help="SQLite file for runs and release reviews")
     parser.add_argument(
         "--identities", type=Path, help="Server-side JSON file mapping bearer keys to identities"
@@ -448,6 +458,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--port must be between 1 and 65535")
     if args.factory and not args.workflow_file:
         parser.error("--factory requires --workflow-file")
+    if args.agent_file and args.workspace != "local" and not args.identities:
+        parser.error("A non-local --workspace for --agent-file requires --identities.")
     try:
         import fastapi  # noqa: F401
         import uvicorn
@@ -487,7 +499,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             shadow=args.shadow,
         )
         app = create_studio_app(
-            args.workflow_file, factory=args.factory or "build_workflow", settings=settings
+            args.workflow_file,
+            factory=args.factory or "build_workflow",
+            agent_file=args.agent_file,
+            settings=settings,
         )
     except Exception as exc:
         parser.exit(2, f"Studio could not start: {exc}\n")

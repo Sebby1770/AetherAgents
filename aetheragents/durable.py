@@ -95,7 +95,7 @@ def _event(
     graph_event: GraphEvent,
     settings: StudioSettings,
     original: dict[str, Any],
-    demo: bool,
+    offline_nodes: set[str],
 ) -> tuple[dict[str, Any], bool]:
     """Share the allowlist used by the legacy custom workflow stream."""
     body = json.loads(_local_event(graph_event))
@@ -119,7 +119,7 @@ def _event(
         if saved["status"] == "completed":
             result["cost_usd"] = saved["cost_usd"]
         else:
-            result["cost_usd"] = 0.0 if demo else node.result.cost_usd
+            result["cost_usd"] = 0.0 if node_id in offline_nodes else node.result.cost_usd
 
     if graph_event.node and graph_event.node_id:
         project(graph_event.node_id, graph_event.node, body["node"])
@@ -136,18 +136,17 @@ class _Budget:
     remaining allowance, but it cannot trigger further tools or calls.
     """
 
-    def __init__(self, settings: StudioSettings, state: dict[str, Any], demo: bool):
+    def __init__(self, settings: StudioSettings, state: dict[str, Any]):
         self.settings = settings
         self.lock = asyncio.Lock()
-        self.demo = demo
         self.tokens = state.get("metered_tokens", 0)
         self.cost = state.get("metered_cost_usd", 0.0)
         self.reason = ""
 
-    def check(self, model: str | None) -> None:
+    def check(self, model: str | None, offline: bool) -> None:
         if self.settings.max_tokens is not None and self.tokens >= self.settings.max_tokens:
             self.reason = "Token allowance exhausted."
-        if self.settings.max_cost_usd is not None and not self.demo:
+        if self.settings.max_cost_usd is not None and not offline:
             if estimate_cost(model, Usage()) is None:
                 self.reason = "A priced model is required for this workspace."
             elif self.cost >= self.settings.max_cost_usd:
@@ -163,8 +162,11 @@ class _BudgetProvider:
         model: str | None,
         budget: _Budget,
         commit: Callable[[int, float], None],
+        *,
+        offline: bool,
     ):
         self.provider = provider
+        self.offline = offline
         self.model = model
         self.budget = budget
         self.commit = commit
@@ -173,19 +175,19 @@ class _BudgetProvider:
     async def stream(self, *args: Any, **kwargs: Any) -> AsyncIterator[StreamEvent]:
         budget = self.budget
         async with budget.lock:
-            budget.check(self.model)
+            budget.check(self.model, self.offline)
             async with _managed_stream(self.provider.stream(*args, **kwargs)) as events:
                 async for event in events:
                     if event.type == "done" and event.response:
                         response = event.response
                         price = estimate_cost(response.model or self.model, response.usage)
                         budget.tokens += response.usage.total_tokens
-                        budget.cost += 0 if budget.demo else price or 0.0
+                        budget.cost += 0 if self.offline else price or 0.0
                         self.commit(budget.tokens, budget.cost)
                         limits = budget.settings
                         if limits.max_tokens is not None and budget.tokens > limits.max_tokens:
                             budget.reason = "Token allowance exceeded."
-                        if limits.max_cost_usd is not None and not budget.demo:
+                        if limits.max_cost_usd is not None and not self.offline:
                             if price is None or budget.cost > limits.max_cost_usd:
                                 budget.reason = "The completion exceeded the cost policy."
                         if budget.reason:
@@ -325,8 +327,15 @@ class RunWorker:
             return
         if digest(entry) != job["catalog_revision"]:
             raise RunConflict("The workflow catalog changed. Start a new run.")
-        demo = entry["source"] in {"demo", "blueprint"}
-        if demo:
+        # Local text operations are free even next to a billed profile. Never
+        # infer cost exemptions from the model, provider name or node ID.
+        offline_nodes = {
+            node["id"]
+            for node in entry["nodes"]
+            if entry["source"] == "demo"
+            or (entry["source"] == "blueprint" and node["operation"] != "agent")
+        }
+        if len(offline_nodes) == len(entry["nodes"]):
             graph = build()
         else:
             construction = asyncio.create_task(asyncio.to_thread(build))
@@ -341,8 +350,9 @@ class RunWorker:
         if job["revision"] and job["revision"] != revision:
             raise RunConflict("The workflow definition changed. Start a new run.")
         previous = _checkpoint(graph, state) if job["revision"] else None
-        budget = _Budget(settings, state, demo)
+        budget = _Budget(settings, state)
         if settings.max_tokens is not None or settings.max_cost_usd is not None:
+            offline_agents = {node.agent for node in graph.nodes if node.id in offline_nodes}
             for key, agent in graph._agents.items():
                 isolated = copy.copy(agent)
                 isolated.provider = _BudgetProvider(  # type: ignore[assignment]
@@ -350,6 +360,7 @@ class RunWorker:
                     _model(agent),
                     budget,
                     lambda tokens, cost: self.store.usage(job, tokens, cost),
+                    offline=key in offline_agents,
                 )
                 graph._agents[key] = isolated
 
@@ -360,7 +371,7 @@ class RunWorker:
                 if budget.reason:
                     self.store.fail(job, "budget_exceeded", budget.reason)
                     return
-                body, recoverable = _event(event, settings, state, demo)
+                body, recoverable = _event(event, settings, state, offline_nodes)
                 # No intervening await: a node_started event must be fenced
                 # before the newly scheduled task gets its first turn.
                 self.store.publish(job, body, revision, recoverable=recoverable)

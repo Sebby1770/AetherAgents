@@ -23,9 +23,11 @@ Drag agents to rearrange the canvas. Select the plus on a source and then anothe
 
 Draft edits live in the browser tab. A saved version is immutable. Restoring an older version and saving your changes creates another version. **Workflow → Make a draft copy** starts a separate draft. Other workspace members can see published workflows, including sample input and output notes. Keep confidential text out of these fields. Workflow definitions persist independently of the [run history retention period](durable-runs.md#limits-and-data-handling).
 
+Choose **Test workflow** to run a [test suite](workflow-tests.md) against a saved version. After a successful run, **Create test** drafts checks from the final outputs. Use **Replay run** to [inspect the recorded execution](run-replay.md).
+
 ## What each agent does
 
-These agents use local, deterministic text operations. A step without dependencies receives the run prompt. A step with dependencies receives their outputs in the listed order, separated by two newlines. **Output note** appends literal guidance to the result, so the next agent also sees it. No language model interprets the note.
+The six built-in operations run locally and give deterministic results. A step without dependencies receives the run prompt. A step with dependencies receives their outputs in the listed order, separated by two newlines. **Output note** appends literal guidance to the result, so the next agent also sees it. No language model interprets the note.
 
 | Operation | Definition value | Result |
 | --- | --- | --- |
@@ -38,9 +40,15 @@ These agents use local, deterministic text operations. A step without dependenci
 
 Keep an eye on long branches. Each built-in operation emits at most 6,000 characters, including the optional note. A shortened result includes an explicit marker. Studio records zero provider cost for these operations. Token counts are estimates from the offline provider and count towards a configured token cap. For a provider-backed graph with tools, see [trusted Python workflows](workflows.md).
 
+### Use your own agent in the canvas
+
+With [server profiles](agent-profiles.md) enabled, **Add agent** and **Operation** also list trusted Python agents. A server step stores the selected profile ID and revision. Its factory controls its behavior, output limits, instructions and tools. Switching to a profile clears the local output note. If a profile is missing or has changed, select the available revision and save a new workflow version.
+
 ## Take a workflow into Python
 
 Choose **Export workflow**. **Download JSON** saves the portable definition, including sample input. **Python** creates a script that embeds it and runs the graph. Both exports leave out the workspace, version history and previous run results. Choose **Import JSON** in the workflow library to open a local definition of up to 128 KiB as a draft.
+
+A Python export with server steps expects the path to a trusted profile file as its first argument. See the [profile example](agent-profiles.md#try-the-offline-profile).
 
 The compiler works with the core package and requires no server dependencies. This example runs a checklist and word count independently, then combines their results.
 
@@ -92,7 +100,7 @@ A replacement receives the run prompt for a root node or the ordered dependency 
 
 The SDK passes the supplied run prompt and custom outputs through in full. The 4,000-character limit applies to the definition's sample input and Studio run requests. The example uses `max_length(6000)` to reject oversized custom outputs, which blocks dependent nodes. Choose input and output guardrails and budgets for your own provider.
 
-Supply a nonblank `revision` whenever you bind agents. Checkpoints include the bound node IDs, agent names and revision in their fingerprint. Change the revision when provider settings, instructions, tools or implementation change. The compiler cannot infer these changes from the agent name. Bindings live only in your Python process. Studio's publication and run endpoints reject `agents` and `revision` fields.
+Supply a nonblank `revision` whenever you bind agents. Checkpoints include the bound node IDs, agent names and revision in their fingerprint. Change the revision when provider settings, instructions, tools or implementation change. The compiler cannot infer these changes from the agent name. Bindings live only in your Python process. Studio's publication and run endpoints reject `agents` and `revision` fields. Use `profile_id` and `profile_revision` with `operation="agent"` to refer to a host-configured agent in Studio.
 
 ### Definition limits
 
